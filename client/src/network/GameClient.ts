@@ -2,9 +2,9 @@ import { Client } from "@colyseus/sdk";
 import {
   DEFAULT_CHASSIS_ID,
   GameMode,
+  GameState,
   INPUT_MESSAGE,
   type ChassisId,
-  type GameState,
   type PlayerInput,
 } from "shared";
 import {
@@ -26,13 +26,17 @@ type ErrorListener = (message: string) => void;
 
 export interface GameRoom {
   readonly sessionId: string;
+  readonly roomId: string;
   readonly state: GameState;
   send(type: string, payload?: unknown): void;
   leave(consented?: boolean): unknown;
   onStateChange(callback: (state: GameState) => void): unknown;
   onLeave(callback: (code: number, reason?: string) => void): unknown;
   onError(callback: (code: number, message?: string) => void): unknown;
+  onMessage(type: string, callback: (message: unknown) => void): unknown;
 }
+
+const SERVER_BROADCASTS = ["match-started", "match-ended", "sudden-death"];
 
 export class GameClient {
   private readonly client: Client;
@@ -50,8 +54,16 @@ export class GameClient {
     return this.room?.sessionId ?? "";
   }
 
+  get roomId(): string {
+    return this.room?.roomId ?? "";
+  }
+
   get connected(): boolean {
     return this.room !== null;
+  }
+
+  getRoom(): GameRoom | null {
+    return this.room;
   }
 
   async connect(options: GameClientOptions = {}): Promise<void> {
@@ -59,13 +71,14 @@ export class GameClient {
       return;
     }
 
-    const room = await this.client.joinOrCreate(
+    const room = await this.client.joinOrCreate<GameState>(
       options.roomName ?? DEFAULT_ROOM_NAME,
       {
         name: options.name ?? DEFAULT_PLAYER_NAME,
         chassis: options.chassis ?? DEFAULT_CHASSIS_ID,
         mode: options.mode ?? GameMode.FFA,
       },
+      GameState,
     );
 
     this.bindRoom(room as unknown as GameRoom);
@@ -106,6 +119,10 @@ export class GameClient {
     };
   }
 
+  send(type: string, payload?: unknown): void {
+    this.room?.send(type, payload);
+  }
+
   sendInput(input: Omit<PlayerInput, "seq">): void {
     const room = this.room;
     if (!room) {
@@ -119,9 +136,22 @@ export class GameClient {
     });
   }
 
-  disconnect(): void {
-    this.room?.leave();
+  async leave(consented = true): Promise<void> {
+    const room = this.room;
     this.room = null;
+    if (!room) {
+      return;
+    }
+
+    try {
+      await room.leave(consented);
+    } catch {
+      /* the room may already be closed */
+    }
+  }
+
+  disconnect(): void {
+    void this.leave();
   }
 
   private bindRoom(room: GameRoom): void {
@@ -133,7 +163,9 @@ export class GameClient {
     });
 
     room.onLeave((code, reason) => {
-      this.room = null;
+      if (this.room === room) {
+        this.room = null;
+      }
       for (const listener of this.leaveListeners) {
         listener(code, reason);
       }
@@ -142,6 +174,12 @@ export class GameClient {
     room.onError((code, message) => {
       this.emitError(message ? `${code}: ${message}` : `${code}`);
     });
+
+    for (const type of SERVER_BROADCASTS) {
+      room.onMessage(type, () => {
+        /* authoritative state is read from room.state; broadcasts are informational */
+      });
+    }
 
     if (room.state) {
       this.emitState(room.state);

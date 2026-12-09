@@ -16,7 +16,6 @@
   },
   "dependencies": {
     "@colyseus/sdk": "^0.18.10",
-    "colyseus.js": "^0.16.22",
     "pixi.js": "^8.23.0"
   }
 }

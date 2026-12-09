@@ -1,13 +1,12 @@
-import { Client, type Room } from "colyseus.js";
-import { ChassisId } from "shared";
-import type { GameState } from "shared";
+import type { ChassisId, GameState } from "shared";
+import { GameClient, type GameRoom } from "../network";
 
 export type SessionStatus = "idle" | "connecting" | "connected" | "error";
 
 export interface SessionSnapshot {
   status: SessionStatus;
   error: string | null;
-  room: Room<GameState> | null;
+  room: GameRoom | null;
   state: GameState | null;
   sessionId: string;
   roomId: string;
@@ -22,10 +21,8 @@ export interface JoinOptions {
 
 type SessionListener = (snapshot: SessionSnapshot) => void;
 
-declare global {
-  interface Window {
-    orbitRoom?: Room<GameState> | null;
-  }
+interface OrbitRoomWindow {
+  orbitRoom?: GameRoom | null;
 }
 
 const DEFAULT_SERVER_URL = "ws://localhost:2567";
@@ -45,24 +42,30 @@ function describeError(error: unknown): string {
   return "Could not reach the arena server.";
 }
 
+function publishRoom(room: GameRoom | null): void {
+  (window as OrbitRoomWindow).orbitRoom = room;
+  window.dispatchEvent(new CustomEvent("orbit:room", { detail: { room } }));
+}
+
 class GameSession {
-  private client: Client | null = null;
-  private room: Room<GameState> | null = null;
+  private client: GameClient | null = null;
   private state: GameState | null = null;
   private sessionId = "";
   private status: SessionStatus = "idle";
   private error: string | null = null;
   private intentionalLeave = false;
-  private listeners = new Set<SessionListener>();
+  private readonly listeners = new Set<SessionListener>();
+  private cleanupHandlers: Array<() => void> = [];
 
   get snapshot(): SessionSnapshot {
+    const room = this.client?.getRoom() ?? null;
     return {
       status: this.status,
       error: this.error,
-      room: this.room,
+      room,
       state: this.state,
       sessionId: this.sessionId,
-      roomId: this.room?.roomId ?? "",
+      roomId: room?.roomId ?? "",
       endpoint: resolveEndpoint(),
       roomName: resolveRoomName(),
     };
@@ -84,55 +87,55 @@ class GameSession {
     this.state = null;
     this.notify();
 
+    const client = new GameClient(resolveEndpoint());
+    this.client = client;
+    this.intentionalLeave = false;
+
     try {
-      this.client = new Client(resolveEndpoint());
-      const room = await this.client.joinOrCreate<GameState>(resolveRoomName(), {
+      await client.connect({
         name: options.name,
         chassis: options.chassis,
+        roomName: resolveRoomName(),
       });
 
-      this.room = room;
-      this.sessionId = room.sessionId;
-      this.intentionalLeave = false;
+      this.sessionId = client.sessionId;
       this.status = "connected";
-      this.state = room.state;
+      this.state = client.getRoom()?.state ?? null;
 
-      room.onStateChange((state) => {
-        this.state = state;
-        this.notify();
-      });
-
-      room.onError((_code, message) => {
-        this.error = message || "The arena server reported an error.";
-        this.status = "error";
-        this.notify();
-      });
-
-      room.onLeave((_code, reason) => {
-        const wasIntentional = this.intentionalLeave;
-        window.dispatchEvent(new CustomEvent("orbit:room", { detail: { room: null } }));
-        window.orbitRoom = null;
-        this.room = null;
-        this.state = null;
-        this.sessionId = "";
-        this.intentionalLeave = false;
-
-        if (wasIntentional) {
-          this.status = "idle";
-          this.error = null;
-        } else {
+      this.cleanupHandlers = [
+        client.onStateChange((state) => {
+          this.state = state;
+          this.notify();
+        }),
+        client.onError((message) => {
+          this.error = message || "The arena server reported an error.";
           this.status = "error";
-          this.error = reason || "Disconnected from the arena.";
-        }
-        this.notify();
-      });
+          this.notify();
+        }),
+        client.onLeave((_code, reason) => {
+          const wasIntentional = this.intentionalLeave;
+          publishRoom(null);
+          this.sessionId = "";
+          this.state = null;
+          this.intentionalLeave = false;
 
-      window.orbitRoom = room;
-      window.dispatchEvent(new CustomEvent("orbit:room", { detail: { room } }));
+          if (wasIntentional) {
+            this.status = "idle";
+            this.error = null;
+          } else {
+            this.status = "error";
+            this.error = reason || "Disconnected from the arena.";
+          }
+          this.notify();
+        }),
+      ];
+
+      publishRoom(client.getRoom());
       this.notify();
     } catch (error) {
+      this.teardownHandlers();
+      void client.leave();
       this.client = null;
-      this.room = null;
       this.state = null;
       this.sessionId = "";
       this.status = "error";
@@ -142,30 +145,32 @@ class GameSession {
   }
 
   requestRematch(): boolean {
-    if (!this.room) return false;
-    this.room.send("rematch");
+    if (!this.client?.connected) return false;
+    this.client.send("rematch");
     return true;
   }
 
   async leave(): Promise<void> {
-    const room = this.room;
+    const client = this.client;
     this.intentionalLeave = true;
-    if (room) {
-      try {
-        await room.leave(true);
-      } catch {
-        /* the room may already be closed */
-      }
+    this.teardownHandlers();
+
+    if (client) {
+      await client.leave(true);
     }
-    this.room = null;
+
+    this.client = null;
     this.state = null;
     this.sessionId = "";
     this.status = "idle";
     this.error = null;
-    this.client = null;
-    window.orbitRoom = null;
-    window.dispatchEvent(new CustomEvent("orbit:room", { detail: { room: null } }));
+    publishRoom(null);
     this.notify();
+  }
+
+  private teardownHandlers(): void {
+    for (const cleanup of this.cleanupHandlers) cleanup();
+    this.cleanupHandlers = [];
   }
 
   private notify(): void {

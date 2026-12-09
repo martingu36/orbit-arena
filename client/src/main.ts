@@ -1,60 +1,73 @@
-import './style.css'
-import heroImg from './assets/hero.png'
-import typescriptLogo from './assets/typescript.svg'
-import viteLogo from './assets/vite.svg'
-import { setupCounter } from './counter.ts'
+import "./styles/tailwind.generated.css";
+import "./styles/hud.css";
+import { MatchPhase } from "shared";
+import { el } from "./ui/dom";
+import { createEntryView } from "./ui/entry";
+import { createHudView } from "./ui/hud";
+import { createResultsView } from "./ui/results";
+import { session } from "./ui/session";
+import { installRoomBridge } from "./scene";
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-<section id="center">
-  <div class="hero">
-    <img src="${heroImg}" class="base" width="170" height="179">
-    <img src="${typescriptLogo}" class="framework" alt="TypeScript logo"/>
-    <img src="${viteLogo}" class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
-  </div>
-  <button id="counter" type="button" class="counter"></button>
-</section>
+const mount = document.querySelector<HTMLDivElement>("#ui-root");
+if (!mount) {
+  throw new Error("Orbit Arena UI root (#ui-root) is missing from index.html.");
+}
 
-<div class="ticks"></div>
+const root = el("div", "");
+root.id = "orbit-ui";
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#documentation-icon"></use></svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank">
-          <img class="logo" src="${viteLogo}" alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://www.typescriptlang.org" target="_blank">
-          <img class="button-icon" src="${typescriptLogo}" alt="">
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#social-icon"></use></svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li><a href="https://github.com/vitejs/vite" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#github-icon"></use></svg>GitHub</a></li>
-      <li><a href="https://chat.vite.dev/" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#discord-icon"></use></svg>Discord</a></li>
-      <li><a href="https://x.com/vite_js" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#x-icon"></use></svg>X.com</a></li>
-      <li><a href="https://bsky.app/profile/vite.dev" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#bluesky-icon"></use></svg>Bluesky</a></li>
-    </ul>
-  </div>
-</section>
+const hud = createHudView();
+const entry = createEntryView((options) => {
+  void session.join(options);
+});
+const results = createResultsView({
+  onRematch: () => session.requestRematch(),
+  onExit: () => {
+    void session.leave();
+  },
+});
 
-<div class="ticks"></div>
-<section id="spacer"></section>
-`
+root.append(hud.element, results.element, entry.element);
+mount.append(root);
 
-setupCounter(document.querySelector<HTMLButtonElement>('#counter')!)
+// Mounts the PixiJS arena/scene into #app whenever a room is published and
+// tears it down when the room is released. Decoupled from the HUD via the
+// `orbit:room` window event so the UI and scene layers stay independent.
+installRoomBridge();
+
+session.subscribe((snapshot) => {
+  if (snapshot.status === "connecting") {
+    entry.element.classList.remove("hidden");
+    entry.setBusy(true);
+    entry.setError(null);
+    hud.setVisible(false);
+    results.update(snapshot);
+    return;
+  }
+
+  if (snapshot.status === "connected") {
+    entry.setBusy(false);
+    entry.element.classList.add("hidden");
+
+    const showingResults = snapshot.state?.phase === MatchPhase.Results;
+    hud.setVisible(!showingResults);
+    hud.update(snapshot);
+    results.update(snapshot);
+    return;
+  }
+
+  entry.setBusy(false);
+  entry.element.classList.remove("hidden");
+  entry.setError(snapshot.status === "error" ? snapshot.error : null);
+  hud.setVisible(false);
+  results.update(snapshot);
+  if (snapshot.status === "idle") {
+    requestAnimationFrame(() => {
+      entry.focus();
+    });
+  }
+});
+
+requestAnimationFrame(() => {
+  entry.focus();
+});

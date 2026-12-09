@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+/*
+ * Orbit Arena design tokens.
+ *
+ * This file is the Tailwind v4 source. The compiled stylesheet consumed by the
+ * app is `tailwind.generated.css`; run `node src/ui/scripts/build-tailwind.mjs`
+ * from `/client` after changing utility classes or these tokens.
+ */
+@theme {
+  --font-display: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --color-void-950: #04060d;
+  --color-void-900: #070b16;
+  --color-void-800: #0b1224;
+  --color-void-700: #111a30;
+
+  --color-steel-900: #111827;
+  --color-steel-800: #1b2437;
+  --color-steel-700: #2a3851;
+  --color-steel-600: #3c4d69;
+
+  --color-ion-200: #a5f3fc;
+  --color-ion-300: #67e8f9;
+  --color-ion-400: #22d3ee;
+  --color-ion-500: #06b6d4;
+
+  --color-gold-200: #fde68a;
+  --color-gold-300: #fcd34d;
+  --color-gold-400: #fbbf24;
+
+  --color-alert-400: #fb7185;
+  --color-alert-500: #f43f5e;
+
+  --color-plasma-400: #c084fc;
+}

@@ -1,0 +1,30 @@
+{
+  "folders": [
+    {
+      "name": "MAIN (Orchestrator)",
+      "path": "."
+    },
+    {
+      "name": "1. Physics & Combat",
+      "path": ".worktrees/physics"
+    },
+    {
+      "name": "2. Rooms & Modes",
+      "path": ".worktrees/rooms"
+    },
+    {
+      "name": "3. Render & Scene",
+      "path": ".worktrees/render"
+    },
+    {
+      "name": "4. UI & HUD",
+      "path": ".worktrees/ui"
+    }
+  ],
+  "settings": {
+    "git.openRepositoryInParentFolders": "always",
+    "files.exclude": {
+      "**/.worktrees": true
+    }
+  }
+}

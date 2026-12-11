@@ -34,3 +34,5 @@ Thumbs.db
 # Reportes de tests y cobertura
 coverage/
 test-results/
+
+.worktrees/

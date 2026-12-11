@@ -36,3 +36,5 @@ coverage/
 test-results/
 
 .worktrees/
+
+orbit-arena.code-workspace

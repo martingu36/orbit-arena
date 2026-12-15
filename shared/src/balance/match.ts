@@ -1,4 +1,4 @@
-import { GameMode } from "../enums.js";
+import { GameMode, TeamId } from "../enums.js";
 import { GUN_GAME_SEQUENCE } from "./weapons.js";
 
 export interface ModeRules {
@@ -6,11 +6,15 @@ export interface ModeRules {
   readonly displayName: string;
   readonly minPlayers: number;
   readonly maxPlayers: number;
+  /** Kills (FFA/TDM) or weapon-tier kills needed (Gun Game). */
   readonly killLimit: number;
   readonly scoreLimit: number;
   readonly matchDurationSeconds: number;
   readonly suddenDeathSeconds: number;
   readonly friendlyFire: boolean;
+  readonly usesTeams: boolean;
+  /** Target team sizes used by matchmaking/lobby UI (TDM). */
+  readonly preferredTeamSizes: readonly number[];
 }
 
 /** Section 5 baselines. */
@@ -25,6 +29,8 @@ export const MODE_RULES: Readonly<Record<GameMode, ModeRules>> = {
     matchDurationSeconds: 240,
     suddenDeathSeconds: 30,
     friendlyFire: true,
+    usesTeams: false,
+    preferredTeamSizes: [],
   },
   [GameMode.TDM]: {
     id: GameMode.TDM,
@@ -36,6 +42,8 @@ export const MODE_RULES: Readonly<Record<GameMode, ModeRules>> = {
     matchDurationSeconds: 240,
     suddenDeathSeconds: 30,
     friendlyFire: false,
+    usesTeams: true,
+    preferredTeamSizes: [3, 4],
   },
   [GameMode.GunGame]: {
     id: GameMode.GunGame,
@@ -47,8 +55,13 @@ export const MODE_RULES: Readonly<Record<GameMode, ModeRules>> = {
     matchDurationSeconds: 240,
     suddenDeathSeconds: 30,
     friendlyFire: true,
+    usesTeams: false,
+    preferredTeamSizes: [],
   },
 };
+
+export const TDM_TEAMS = [TeamId.Blue, TeamId.Red] as const;
+export type TdmTeamId = (typeof TDM_TEAMS)[number];
 
 /** Section 5.2 points table. */
 export const SCORING = {
@@ -59,19 +72,32 @@ export const SCORING = {
   multiplierPowerUp: 2,
 } as const;
 
+export const SCORE_EVENTS = {
+  PLAYER_KILL: SCORING.kill,
+  KILL_ASSIST: SCORING.assist,
+  DESTRUCTIBLE_DAMAGE_ASSIST: SCORING.destructibleDamage,
+  KILL_STREAK_BONUS_PER_KILL: SCORING.killStreakBonusPerKill,
+} as const;
+
 export interface MatchConfig {
   readonly tickRate: number;
   readonly minTickRate: number;
   readonly maxTickRate: number;
   readonly defaultMatchDurationSeconds: number;
   readonly suddenDeathSeconds: number;
+  /** 1v1 disconnect forfeit timer. */
   readonly forfeitTimeoutSeconds: number;
+  /** >2 players disconnect grace period before removing player. */
   readonly disconnectGracePeriodSeconds: number;
+  /** Grace timer when only one active player/team remains. */
+  readonly lastPlayerStandingTimeoutSeconds: number;
   readonly respawnDelaySeconds: number;
   readonly interpolationDelayMs: number;
   readonly inputHistorySize: number;
   readonly maxInputsPerTick: number;
   readonly quickMatchRoomPrefix: string;
+  readonly maxKillFeedEntries: number;
+  readonly killFeedLifetimeSeconds: number;
 }
 
 export const MATCH_CONFIG: MatchConfig = {
@@ -82,11 +108,14 @@ export const MATCH_CONFIG: MatchConfig = {
   suddenDeathSeconds: 30,
   forfeitTimeoutSeconds: 10,
   disconnectGracePeriodSeconds: 3,
+  lastPlayerStandingTimeoutSeconds: 10,
   respawnDelaySeconds: 3,
   interpolationDelayMs: 100,
   inputHistorySize: 32,
   maxInputsPerTick: 4,
   quickMatchRoomPrefix: "quick_",
+  maxKillFeedEntries: 6,
+  killFeedLifetimeSeconds: 3,
 };
 
 export const TIE_BREAKER_ORDER = [

@@ -1,6 +1,8 @@
 import type {
   ChassisId,
   DestructibleKind,
+  PickupKind,
+  PowerUpId,
   ProjectileKind,
   TeamId,
   WeaponId,
@@ -71,8 +73,24 @@ export interface DestructibleDestroyedEvent {
   readonly destructibleId: string;
   readonly kind: DestructibleKind;
   readonly sourcePlayerId: string | null;
+  /** Position where the destructible was destroyed (for pickup spawn). */
+  readonly x: number;
+  readonly y: number;
+  /** Suggested drop (server may override/roll). */
+  readonly dropKind: PickupKind;
+  readonly dropWeapon?: WeaponId;
+  readonly dropPowerUp?: PowerUpId;
 }
 
+export interface PickupCollectedEvent {
+  readonly playerId: string;
+  readonly pickupId: string;
+  readonly kind: PickupKind;
+  readonly weapon?: WeaponId;
+  readonly powerUp?: PowerUpId;
+}
+
+/** @deprecated Prefer PickupCollectedEvent. Kept for Vertical Slice compatibility. */
 export interface PickupEvent {
   readonly playerId: string;
   readonly weapon: WeaponId;
@@ -91,7 +109,10 @@ export interface PhysicsTickResult {
   readonly damageEvents: readonly DamageEvent[];
   readonly eliminations: readonly EliminationEvent[];
   readonly destroyedDestructibles: readonly DestructibleDestroyedEvent[];
+  /** Legacy weapon-pickup events (Vertical Slice). */
   readonly pickups: readonly PickupEvent[];
+  /** Full pickup collection events (weapons + power-ups). */
+  readonly pickupCollections: readonly PickupCollectedEvent[];
 }
 
 /**
@@ -105,6 +126,8 @@ export interface IPhysicsWorld {
   addPlayer(spawn: PlayerSpawn): void;
   removePlayer(playerId: string): void;
   setPlayerLoadout(playerId: string, weapon: WeaponId, sockets: readonly WeaponId[]): void;
+  /** Switch active socket/weapon for a player (server-validated). */
+  setActiveWeapon?(playerId: string, socketIndex: number): void;
   queueInput(playerId: string, input: PlayerInput): void;
 
   spawnProjectile(request: ProjectileSpawnRequest): string;

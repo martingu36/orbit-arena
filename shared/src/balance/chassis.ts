@@ -11,6 +11,21 @@ export interface SocketLayout {
   readonly rear: number;
 }
 
+export interface ChassisTraitStats {
+  /** Scout: short dash impulse applied in movement direction. */
+  readonly dashImpulse: number;
+  /** Scout: dash cooldown in seconds. */
+  readonly dashCooldownSeconds: number;
+  /** Scout: dash duration/lock window in seconds (movement assist). */
+  readonly dashDurationSeconds: number;
+  /** Heavy: extra collision impulse multiplier when ramming lighter targets. */
+  readonly ramDamageMultiplier: number;
+  /** Heavy: minimum relative speed required to apply ram bonus damage. */
+  readonly ramMinRelativeSpeed: number;
+  /** Heavy: flat bonus damage applied on qualifying ram collisions. */
+  readonly ramBonusDamage: number;
+}
+
 export interface ChassisStats {
   readonly id: ChassisId;
   readonly displayName: string;
@@ -23,7 +38,17 @@ export interface ChassisStats {
   readonly radius: number;
   readonly sockets: SocketLayout;
   readonly trait: string;
+  readonly traits: ChassisTraitStats;
 }
+
+const NO_TRAITS: ChassisTraitStats = {
+  dashImpulse: 0,
+  dashCooldownSeconds: 0,
+  dashDurationSeconds: 0,
+  ramDamageMultiplier: 1,
+  ramMinRelativeSpeed: 0,
+  ramBonusDamage: 0,
+};
 
 /**
  * Section 4.1 baselines. Values in world units (pixels in the client scene).
@@ -41,6 +66,7 @@ export const CHASSIS_STATS: Readonly<Record<ChassisId, ChassisStats>> = {
     radius: 28,
     sockets: { front: 1, left: 1, right: 1, rear: 0 },
     trait: "Balanced stats",
+    traits: NO_TRAITS,
   },
   [ChassisId.Scout]: {
     id: ChassisId.Scout,
@@ -52,6 +78,12 @@ export const CHASSIS_STATS: Readonly<Record<ChassisId, ChassisStats>> = {
     radius: 24,
     sockets: { front: 1, left: 0, right: 0, rear: 1 },
     trait: "Higher acceleration and short dash",
+    traits: {
+      ...NO_TRAITS,
+      dashImpulse: 420,
+      dashCooldownSeconds: 4,
+      dashDurationSeconds: 0.18,
+    },
   },
   [ChassisId.Heavy]: {
     id: ChassisId.Heavy,
@@ -63,6 +95,12 @@ export const CHASSIS_STATS: Readonly<Record<ChassisId, ChassisStats>> = {
     radius: 34,
     sockets: { front: 2, left: 1, right: 1, rear: 0 },
     trait: "High durability and ramming impact",
+    traits: {
+      ...NO_TRAITS,
+      ramDamageMultiplier: 1.35,
+      ramMinRelativeSpeed: 120,
+      ramBonusDamage: 12,
+    },
   },
 };
 

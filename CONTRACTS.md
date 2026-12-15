@@ -1,24 +1,15 @@
-# ORBIT ARENA — Living Contract Log
+﻿# ORBIT ARENA — Living Contract Log
 
 > **Owner:** Orchestrator. **Maintained by:** Contracts & Shared State Agent.
 > Any schema, enum, input, or balancing change must be recorded here before it is
 > merged. The server and client must import these values from `/shared`; they
 > must never hardcode their own copies.
 
-## Phase 1 Status — Vertical Slice
+## Status
 
-Implemented and locked:
-
-- `Standard` chassis baseline.
-- `Base Pistol` weapon baseline.
-- `FFA` mode baseline and shared match/scoring rules.
-- Colyseus schema definitions: `GameState`, `PlayerState`, `ProjectileState`, `DestructibleState`.
-- Client → server input protocol (`player-input`).
-- `IPhysicsWorld` module boundary for `/server/physics`.
-
-Scaffolded contracts for later phases (data only, no gameplay implementation):
-`Scout`, `Heavy`, the remaining weapons, the remaining power-ups, `TDM`,
-`Gun Game`, destructible types, and edge-case timing values.
+Phase 1 Vertical Slice contracts are preserved and expanded to the full game spec.
+All gameplay constants, enums, schemas, and module interfaces required by the
+parallel feature agents live in `/shared`.
 
 Build verification:
 
@@ -26,8 +17,7 @@ Build verification:
 npm run build:shared
 ```
 
-Outputs to `shared/dist/` with CommonJS + `.d.ts` declarations. `/shared` is
-intentionally CommonJS-compatible because `/server` is a CommonJS workspace.
+Outputs to `shared/dist/` (CJS + `.d.ts`) and `shared/dist/esm/`.
 
 ## Import Rules
 
@@ -38,332 +28,180 @@ import {
   ChassisId,
   WeaponId,
   GameMode,
-  STANDARD_CHASSIS,
-  BASE_PISTOL,
+  PickupKind,
+  CHASSIS_STATS,
+  WEAPON_STATS,
+  POWER_UP_STATS,
   MODE_RULES,
+  MATCH_CONFIG,
+  SCORING,
   sanitizePlayerInput,
 } from "shared";
 ```
 
-- Relative imports inside `/shared` use the `.js` extension (NodeNext output).
-- Colyseus schema uses the v5 `schema()` + `t.*` builder, **not** decorators.
-- Enums are numeric so they fit `uint8` schema fields. Do not transmit names.
+- Relative imports inside `/shared` use `.js` extensions (NodeNext output).
+- Colyseus schema uses v5 `schema()` + `t.*` (no decorators).
+- Enums are numeric to fit `uint8` schema fields. Never transmit names.
 - Never import server or client code from `/shared`.
 
 ## File Map
 
 | Path | Contents |
 | :--- | :--- |
-| `shared/src/enums.ts` | Canonical numeric IDs for chassis, weapons, categories, power-ups, modes, phases, teams, sockets, projectiles, destructibles. |
-| `shared/src/balance/chassis.ts` | `ChassisStats`, `CHASSIS_STATS`, `CHASSIS_SOCKET_SLOTS`, `STANDARD_CHASSIS`. |
-| `shared/src/balance/weapons.ts` | `WeaponStats`, `WEAPON_STATS`, `RECOIL_IMPULSE`, `GUN_GAME_SEQUENCE`, `BASE_PISTOL`. |
-| `shared/src/balance/powerups.ts` | `PowerUpStats`, `POWER_UP_STATS`. |
-| `shared/src/balance/arena.ts` | `ARENA`, `DESTRUCTIBLE_STATS`, `ARENA_CONTENT`, `PHYSICS`, `DAMAGE`. |
-| `shared/src/balance/match.ts` | `ModeRules`, `MODE_RULES`, `SCORING`, `MATCH_CONFIG`, tie-breaker order. |
-| `shared/src/network/input.ts` | `PlayerInput`, input validation/normalization, sequence helpers. |
-| `shared/src/network/state.ts` | Colyseus schema classes and inferred TypeScript state types. |
-| `shared/src/interfaces/physics.ts` | `IPhysicsWorld` and physics event/snapshot types. |
+| `shared/src/enums.ts` | Canonical numeric IDs (chassis, weapons, categories, power-ups, modes, phases, teams, sockets, projectiles, destructibles, pickups) + helpers. |
+| `shared/src/balance/chassis.ts` | `ChassisStats` (incl. trait params), socket layouts/order, defaults. |
+| `shared/src/balance/weapons.ts` | `WeaponStats` (damage/rate/recoil/spread/ballistics/heat), `RECOIL_IMPULSE`, `GUN_GAME_SEQUENCE`. |
+| `shared/src/balance/powerups.ts` | `PowerUpStats` (duration/effect magnitudes). |
+| `shared/src/balance/arena.ts` | Arena dimensions, destructible stats, content counts, pickup/drop rules, physics/damage baselines. |
+| `shared/src/balance/match.ts` | Mode rules, TDM teams, scoring table/events, match timing/config, tie-breaker order. |
+| `shared/src/network/input.ts` | `PlayerInput`, sanitization/normalization, sequence helpers. |
+| `shared/src/network/state.ts` | Colyseus schemas: `GameState`, `PlayerState`, `ActivePowerUpState`, `ProjectileState`, `DestructibleState`, `PickupState`, `KillFeedEntryState`. |
+| `shared/src/interfaces/physics.ts` | `IPhysicsWorld` + physics event/snapshot types. |
 | `shared/src/index.ts` | Public barrel export. |
 
 ## Canonical Enums
 
 | Enum | Values |
 | :--- | :--- |
-| `ChassisId` | `Standard = 0`, `Scout = 1`, `Heavy = 2` |
-| `WeaponId` | `BasePistol = 0`, `Shotgun = 1`, `MachineGun = 2`, `SniperRifle = 3`, `MissileLauncher = 4`, `GrenadeLauncher = 5`, `LaserCannon = 6`, `CircularSaw = 7` |
-| `WeaponCategory` | `Ballistic = 0`, `Explosive = 1`, `Special = 2`, `Melee = 3` |
-| `RecoilLevel` | `None = 0`, `Low = 1`, `Medium = 2`, `High = 3` |
-| `PowerUpId` | `Repair = 0`, `Overdrive = 1`, `MagneticShield = 2`, `Multiplier = 3` |
-| `GameMode` | `FFA = 0`, `TDM = 1`, `GunGame = 2` |
-| `MatchPhase` | `Waiting = 0`, `Warmup = 1`, `Active = 2`, `SuddenDeath = 3`, `Results = 4` |
-| `TeamId` | `None = 0`, `Blue = 1`, `Red = 2` |
-| `SocketSlot` | `Front = 0`, `Left = 1`, `Right = 2`, `Rear = 3` |
-| `ProjectileKind` | `Bullet = 0`, `Explosive = 1`, `Grenade = 2`, `Beam = 3`, `Saw = 4` |
-| `DestructibleKind` | `SupplyCrate = 0`, `PlasmaBarrel = 1` |
+| `ChassisId` | `Standard=0`, `Scout=1`, `Heavy=2` |
+| `WeaponId` | `BasePistol=0`, `Shotgun=1`, `MachineGun=2`, `SniperRifle=3`, `MissileLauncher=4`, `GrenadeLauncher=5`, `LaserCannon=6`, `CircularSaw=7` |
+| `WeaponCategory` | `Ballistic=0`, `Explosive=1`, `Special=2`, `Melee=3` |
+| `RecoilLevel` | `None=0`, `Low=1`, `Medium=2`, `High=3` |
+| `PowerUpId` | `Repair=0`, `Overdrive=1`, `MagneticShield=2`, `Multiplier=3` |
+| `GameMode` | `FFA=0`, `TDM=1`, `GunGame=2` |
+| `MatchPhase` | `Waiting=0`, `Warmup=1`, `Active=2`, `SuddenDeath=3`, `Results=4` |
+| `TeamId` | `None=0`, `Blue=1`, `Red=2` |
+| `SocketSlot` | `Front=0`, `Left=1`, `Right=2`, `Rear=3` |
+| `ProjectileKind` | `Bullet=0`, `Explosive=1`, `Grenade=2`, `Beam=3`, `Saw=4` |
+| `DestructibleKind` | `SupplyCrate=0`, `PlasmaBarrel=1` |
+| `PickupKind` | `None=0`, `Weapon=1`, `PowerUp=2` |
+
+Helpers: `TEAM_IDS = [Blue, Red]`, `isTeamMode(mode)`.
 
 ## Chassis Baselines (`CHASSIS_STATS`)
 
-Values from CONTEXT.md Section 4.1; `acceleration`, `radius`, and the socket
-list are implementation baselines.
+Spec values (Section 4.1): HP/Speed/Mass/Sockets/Trait. World-unit baselines: `acceleration`, `radius`, and `traits` numeric params.
 
-| Chassis | HP | Max Speed | Mass | Acceleration | Radius | Sockets | Trait |
+| Chassis | HP | Max Speed | Mass | Accel | Radius | Sockets (ordered) | Trait params |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
-| Standard | 100 | 250 | 1.0 | 900 | 28 | 1 Front, 1 Left, 1 Right | Balanced stats |
-| Scout | 75 | 340 | 0.7 | 1200 | 24 | 1 Front, 1 Rear | Higher acceleration and short dash |
-| Heavy | 160 | 180 | 1.8 | 650 | 34 | 2 Front, 1 Left, 1 Right | High durability and ramming impact |
+| Standard | 100 | 250 | 1.0 | 900 | 28 | Front, Left, Right | none |
+| Scout | 75 | 340 | 0.7 | 1200 | 24 | Front, Rear | dashImpulse 420, cooldown 4s, duration 0.18s |
+| Heavy | 160 | 180 | 1.8 | 650 | 34 | Front, Front, Left, Right | ramBonusDamage 12, ramMinRelativeSpeed 120, ramDamageMultiplier 1.35 |
 
-`CHASSIS_SOCKET_SLOTS` defines the deterministic order used to populate
-`PlayerState.weaponSockets`:
-
-- Standard: `[Front, Left, Right]`
-- Scout: `[Front, Rear]`
-- Heavy: `[Front, Front, Left, Right]`
-
-Vertical-slice default: `DEFAULT_CHASSIS_ID = ChassisId.Standard`.
+`CHASSIS_SOCKET_SLOTS` is the deterministic server order for `PlayerState.weaponSockets`.
 
 ## Weapon Baselines (`WEAPON_STATS`)
 
-CONTEXT.md values are shown first. Projectile speed, radius, lifetime, impulse,
-and spread are implementation baselines needed for deterministic simulation.
+Spec values (Section 4.2): category, damage, fire rate, recoil. Baselines added for deterministic sim: projectile speed/radius/lifetime, spread, explosion/bounce/pierce flags, heat.
 
-| Weapon | Category | Damage | Rate (shots/s) | Recoil | Projectile | Special |
-| :--- | :--- | :--- | ---: | :--- | :--- | :--- |
-| Base Pistol | Ballistic | 15 | 3.0 | Low (45) | speed 950, radius 4, life 1.6s | Infinite ammo, high accuracy (spread 0.015 rad) |
-| Shotgun | Ballistic | 10 × 5 pellets | 1.1 | High (160) | speed 820, radius 4, life 0.55s | Cone spread 0.38 rad |
-| Machine Gun | Ballistic | 8 | 8.5 | Medium (90) | speed 1050, radius 4, life 1.2s | Spread 0.08 rad |
-| Sniper Rifle | Ballistic | 65 | 0.7 | High (160) | speed 1900, radius 3, life 2.0s | Pierces destructibles |
-| Missile Launcher | Explosive | 55 area | 0.8 | Medium (90) | speed 520, radius 7, life 3.0s | Explosion radius 130, damage 55 |
-| Grenade Launcher | Explosive | 45 area | 1.0 | Low (45) | speed 560, radius 8, life 3.0s | 3 wall bounces, explosion radius 120 |
-| Laser Cannon | Special | 4 / tick | continuous (10 Hz) | None | beam speed 2200, life 0.15s | Overheating handled by server |
-| Circular Saw | Melee | 25 / contact | continuous | None | mounted contact | Damage scales with speed |
+| Weapon | Cat | Damage | Rate/s | Recoil (impulse) | Notes / baselines |
+| :--- | :--- | ---: | ---: | :--- | :--- |
+| Base Pistol | Ballistic | 15 | 3.0 | Low (45) | speed 950, life 1.6s, spread 0.015, infinite ammo |
+| Shotgun | Ballistic | 10 x 5 pellets | 1.1 | High (160) | speed 820, life 0.55s, spread 0.38 (cone) |
+| Machine Gun | Ballistic | 8 | 8.5 | Medium (90) | speed 1050, life 1.2s, spread 0.08 |
+| Sniper Rifle | Ballistic | 65 | 0.7 | High (160) | speed 1900, life 2.0s, pierces destructibles |
+| Missile Launcher | Explosive | 55 area | 0.8 | Medium (90) | speed 520, life 3.0s, explosion radius 130, damage 55 |
+| Grenade Launcher | Explosive | 45 area | 1.0 | Low (45) | speed 560, life 3.0s, explosion radius 120, damage 45, 3 bounces |
+| Laser Cannon | Special | 4 / tick | continuous (10 Hz) | None (0) | beam speed 2200, life 0.15s; heat +35/s, cool 28/s, max 100, overheat 1.8s |
+| Circular Saw | Melee | 25 / contact | continuous | None (0) | mounted contact damage 25, no projectile; scales with speed (server rule) |
 
-`RECOIL_IMPULSE` maps `None: 0`, `Low: 45`, `Medium: 90`, `High: 160`. The server
-applies this impulse opposite the firing direction, scaled by chassis mass rules.
-
-Vertical-slice default: `STARTING_WEAPON_ID = WeaponId.BasePistol`.
-
-Gun Game order (`GUN_GAME_SEQUENCE`):
-`Pistol → Shotgun → Machine Gun → Laser → Missile Launcher → Circular Saw`.
+Gun Game sequence (`GUN_GAME_SEQUENCE`): `Pistol -> Shotgun -> Machine Gun -> Laser Cannon -> Missile Launcher -> Circular Saw`.
 
 ## Power-up Baselines (`POWER_UP_STATS`)
 
 | Power-up | Source | Duration | Effect |
 | :--- | :--- | ---: | :--- |
-| Repair | Crates / Map | Instant | Restore 35% of max health |
-| Overdrive | Crates / Map | 8s | Fire rate ×1.3, speed ×1.2 |
-| Magnetic Shield | Crates / Map | 6s | Absorb up to 60 HP |
-| Multiplier | Center of map | 10s | Score ×2 |
+| Repair | Crates / Map | instant | restore 35% max HP |
+| Overdrive | Crates / Map | 8s | fire rate x1.3, speed x1.2 |
+| Magnetic Shield | Crates / Map | 6s | absorb up to 60 HP |
+| Multiplier | Center of map | 10s | score x2 |
 
-## Arena and Physics Baselines
+## Arena / Destructibles / Pickups
 
-CONTEXT.md does not provide numeric arena dimensions. These values are shared
-baselines so server and client agree:
+`ARENA`: radius 900, wallThickness 48, wallRestitution 0.7, spawnRadius 620, minSpawnSeparation 160.
 
-| Constant | Value |
-| :--- | ---: |
-| `ARENA.radius` | 900 |
-| `ARENA.wallThickness` | 48 |
-| `ARENA.wallRestitution` | 0.7 |
-| `ARENA.spawnRadius` | 620 |
-| `ARENA.minSpawnSeparation` | 160 |
-| `ARENA.floorInset` | 24 |
-| `ARENA.backgroundParallaxFactor` | 0.15 |
-| `PHYSICS.gravity` | 0 |
-| `PHYSICS.playerRestitution` | 0.45 |
-| `PHYSICS.linearDampingPerSecond` | 0.92 |
-| `PHYSICS.maxCollisionIterations` | 4 |
-| `PHYSICS.maxProjectiles` | 256 |
-| `PHYSICS.barrelExplosionImpulse` | 220 |
-| `PHYSICS.projectileWallBounceRestitution` | 0.8 |
-| `DAMAGE.minimumExplosionFalloff` | 0.25 |
+`DESTRUCTIBLE_STATS`:
+| Kind | HP | Radius | Explosion | Knockback | Drops |
+| :--- | ---: | ---: | :--- | ---: | :--- |
+| Supply Crate | 50 | 26 | none | 0 | yes (weapon/power-up via `CRATE_DROP_TABLE`) |
+| Plasma Barrel | 40 | 24 | 45 dmg / 140 radius | 220 impulse | no |
 
-Destructibles:
+`ARENA_CONTENT`: 8 crates, 4 plasma barrels, 6 indestructible pillars (radius 42, maxHealth 9999 sentinel), pickupRadius 28, pickupLifetime 18s.
 
-| Kind | HP | Radius | Explosion | Drops |
-| :--- | ---: | ---: | :--- | :--- |
-| Supply Crate | 50 | 26 | None | Weapon/power-up |
-| Plasma Barrel | 40 | 24 | 45 damage / 140 radius | None |
+`CRATE_DROP_TABLE` defines weighted weapon/power-up drops (includes all 4 power-ups and all non-pistol weapons).
 
-`ARENA_CONTENT`: 8 supply crates, 4 plasma barrels, 6 indestructible pillars
-(radius 42).
+## Match Rules / Scoring
 
-## Match Rules (`MODE_RULES`, `MATCH_CONFIG`, `SCORING`)
+`MODE_RULES`:
+| Mode | Players | Limit | Score Limit | Duration | Friendly Fire | Teams |
+| :--- | ---: | ---: | ---: | ---: | :--- | :--- |
+| FFA | 2-8 | 20 kills | 2000 | 240s | yes | no |
+| TDM | 2-8 | 40 kills | 4000 | 240s | no | Blue/Red (`TDM_TEAMS`, preferred 3v3/4v4) |
+| Gun Game | 2-8 | 6 weapon tiers | 0 | 240s | yes | no |
 
-| Mode | Players | Kill Limit | Score Limit | Duration | Friendly Fire |
-| :--- | :--- | ---: | ---: | ---: | :--- |
-| FFA | 2–8 | 20 | 2000 | 240s | Yes |
-| TDM | 2–8 | 40 | 4000 | 240s | No |
-| Gun Game | 2–8 | 6 (weapon tiers) | — | 240s | Yes |
+`SCORING` / `SCORE_EVENTS`: kill +100, assist +40, destructible-damage assist +20, kill-streak bonus +25 per consecutive kill, multiplier x2.
 
-`MATCH_CONFIG`:
+`MATCH_CONFIG`: tickRate 20 (20-30 allowed), suddenDeath 30s, forfeitTimeout 10s (1v1), disconnectGrace 3s (>2 players), lastPlayerStandingTimeout 10s, respawnDelay 3s, maxKillFeedEntries 6, killFeedLifetime 3s.
 
-| Field | Value |
-| :--- | ---: |
-| `tickRate` | 20 |
-| `minTickRate` / `maxTickRate` | 20 / 30 |
-| `defaultMatchDurationSeconds` | 240 |
-| `suddenDeathSeconds` | 30 |
-| `forfeitTimeoutSeconds` | 10 |
-| `disconnectGracePeriodSeconds` | 3 |
-| `respawnDelaySeconds` | 3 |
-| `interpolationDelayMs` | 100 |
-| `inputHistorySize` | 32 |
-| `maxInputsPerTick` | 4 |
-| `quickMatchRoomPrefix` | `quick_` |
+Tie-breaker: total score -> K/D/A (kills desc, deaths asc, assists desc) -> lastScoreTick (earlier wins) -> 30s Sudden Death.
 
-`SCORING`: kill 100, assist 40, destructible damage assist 20, kill-streak bonus
-25 per consecutive kill, Multiplier power-up ×2.
-
-Tie-breaker order: total score → K/D/A (kills desc, deaths asc, assists desc) →
-timestamp of last score action → 30s Sudden Death.
-
-## Colyseus State Schema
-
-Defined in `shared/src/network/state.ts` with the v5 builder API. All schema
-fields have explicit defaults unless they are collections.
+## Colyseus Schema (v5)
 
 ### `GameState`
-
-| Field | Wire Type | Meaning |
-| :--- | :--- | :--- |
-| `roomId` | string | Room code / public identifier |
-| `mode` | uint8 (`GameMode`) | FFA / TDM / GunGame |
-| `phase` | uint8 (`MatchPhase`) | Lifecycle phase |
-| `tick` | uint32 | Authoritative server tick |
-| `elapsedSeconds` | float32 | Match elapsed time |
-| `timeRemainingSeconds` | float32 | Time until `00:00` |
-| `killLimit` | uint16 | Configured kill/weapon-tier limit |
-| `scoreLimit` | uint32 | Configured score limit |
-| `winnerId` | string | Winner session/player ID, empty until results |
-| `players` | `MapSchema<PlayerState>` | Keyed by player/session ID |
-| `projectiles` | `MapSchema<ProjectileState>` | Keyed by projectile ID |
-| `destructibles` | `MapSchema<DestructibleState>` | Keyed by destructible ID |
+`roomId`, `mode`, `phase`, `tick`, `elapsedSeconds`, `timeRemainingSeconds`, `killLimit`, `scoreLimit`, `winnerId`, `winnerTeam`, `suddenDeath`, `players(map)`, `projectiles(map)`, `destructibles(map)`, `pickups(map)`, `killFeed(array)`.
 
 ### `PlayerState`
+Identity: `id`, `name`, `chassis`, `team`.
+Transform/combat: `x,y,vx,vy,aimAngle`, `health,maxHealth`, `shield,maxShield`, `isAlive`.
+Loadout: `equippedWeapon`, `weaponSockets(array<uint8>)`, `activeSocketIndex`, `fireCooldownSeconds`, `skillCooldownSeconds`, `weaponHeat`, `overheated`.
+Session/scoring: `lastProcessedInputSeq`, `kills,deaths,assists,score,killStreak,lastScoreTick`, `gunGameLevel`, `connected`.
+Effects/HUD: `activePowerUps(map<ActivePowerUpState>)`.
 
-| Field | Wire Type | Meaning |
-| :--- | :--- | :--- |
-| `id` | string | Player/session ID (also map key) |
-| `name` | string | Nickname |
-| `chassis` | uint8 (`ChassisId`) | Selected chassis |
-| `team` | uint8 (`TeamId`) | Team assignment (`None` in FFA) |
-| `x`, `y` | float32 | Authoritative position |
-| `vx`, `vy` | float32 | Velocity for interpolation/effects |
-| `aimAngle` | float32 | Aim direction in radians |
-| `health` / `maxHealth` | int16 | Current/max HP |
-| `shield` / `maxShield` | int16 | Current/max shield |
-| `isAlive` | boolean | Alive state |
-| `equippedWeapon` | uint8 (`WeaponId`) | Active weapon |
-| `weaponSockets` | array<uint8> | Equipped weapons in `CHASSIS_SOCKET_SLOTS` order; server populates on spawn |
-| `fireCooldownSeconds` | float32 | Remaining cooldown |
-| `respawnTimerSeconds` | float32 | Remaining respawn delay |
-| `lastProcessedInputSeq` | uint32 | Last accepted input sequence |
-| `kills` / `deaths` / `assists` | uint16 | Scoreboard counters |
-| `score` | uint32 | Total score |
-| `killStreak` | uint16 | Consecutive kills |
-| `gunGameLevel` | uint8 | Gun Game tier index |
-| `connected` | boolean | Connection/grace-period flag |
+### `ActivePowerUpState`
+`powerUp`, `remainingSeconds`, `value` (HUD magnitude: shield HP remaining / multiplier / etc).
 
 ### `ProjectileState`
-
-| Field | Wire Type | Meaning |
-| :--- | :--- | :--- |
-| `id` | string | Projectile ID |
-| `ownerId` | string | Firing player ID |
-| `weapon` | uint8 (`WeaponId`) | Source weapon |
-| `kind` | uint8 (`ProjectileKind`) | Bullet/explosive/grenade/beam/saw |
-| `x`, `y` | float32 | Position |
-| `vx`, `vy` | float32 | Velocity |
-| `radius` | float32 | Collision radius |
-| `damage` | int16 | Direct-hit damage |
-| `explosive` | boolean | Detonates on impact/lifetime |
-| `explosionRadius` | float32 | Radial radius |
-| `explosionDamage` | int16 | Radial damage |
-| `bouncesRemaining` | uint8 | Remaining wall bounces |
-| `pierceDestructibles` | boolean | Sniper behavior |
-| `lifetimeRemainingSeconds` | float32 | Time before despawn/detonation |
+`id,ownerId,weapon,kind,x,y,vx,vy,radius,damage,explosive,explosionRadius,explosionDamage,bouncesRemaining,pierceDestructibles,lifetimeRemainingSeconds`.
 
 ### `DestructibleState`
+`id,kind,x,y,radius,health,maxHealth,isAlive,dropKind,dropId`.
 
-| Field | Wire Type | Meaning |
-| :--- | :--- | :--- |
-| `id` | string | Destructible ID |
-| `kind` | uint8 (`DestructibleKind`) | Crate/barrel |
-| `x`, `y` | float32 | Position |
-| `radius` | float32 | Collision radius |
-| `health` / `maxHealth` | int16 | Current/max HP |
-| `isAlive` | boolean | Destroyed flag |
+### `PickupState`
+`id,kind,itemId,x,y,radius,isActive,lifetimeRemainingSeconds`.
+
+### `KillFeedEntryState`
+`id,killerId,killerName,victimId,victimName,weapon,tick,isAssist`.
+
+Backward-compat notes: existing Vertical Slice field names kept (`weaponSockets`, `gunGameLevel`, `winnerId`, `timeRemainingSeconds`, etc.). New fields are additive with defaults.
 
 ## Input Protocol
 
-Message name: **`player-input`** (`INPUT_MESSAGE`).
+Message: `player-input` (`INPUT_MESSAGE`).
+Payload: `{ seq:uint32, moveX:-1..1, moveY:-1..1, aimAngle:radians, isFiring:boolean, useSkill:boolean }`.
 
-Client → server payload:
+Rules: sanitize untrusted payloads; clamp/normalize diagonal movement; wrap aim to `[0,2π)`; booleans must be `true`; ignore stale seq via 32-bit wrap-safe comparison (`shouldAcceptInput`). Clients send inputs only.
 
-```json
-{
-  "seq": 128,
-  "moveX": -1,
-  "moveY": 0.5,
-  "aimAngle": 1.5708,
-  "isFiring": true,
-  "useSkill": false
-}
-```
+## `IPhysicsWorld` Boundary
 
-`PlayerInput`:
+`/server/physics` owns simulation; game modes own scoring/respawn/win logic.
 
-| Field | Type | Rules |
-| :--- | :--- | :--- |
-| `seq` | number | Monotonic uint32 sequence, wraps at 2^32 |
-| `moveX` | number | Clamped to `[-1, 1]`; combined vector normalized to max length 1 |
-| `moveY` | number | Clamped to `[-1, 1]`; combined vector normalized to max length 1 |
-| `aimAngle` | number | Wrapped into `[0, 2π)` |
-| `isFiring` | boolean | Strictly `true` to fire |
-| `useSkill` | boolean | Strictly `true` to activate skill |
+Required methods (existing): `addPlayer`, `removePlayer`, `setPlayerLoadout`, `queueInput`, `spawnProjectile`, `applyRadialDamage`, `tick`, `getPlayerSnapshot(s)`, `dispose`.
+Optional additive method: `setActiveWeapon?(playerId, socketIndex)`.
 
-Shared helpers:
+Events from `tick()`: `damageEvents`, `eliminations`, `destroyedDestructibles` (includes position/drop hint), `pickups` (legacy weapon pickup), `pickupCollections` (weapon+power-up).
 
-- `sanitizePlayerInput(payload, fallbackSeq?)` — validates untrusted payloads,
-  normalizes diagonal movement, wraps aim, and drops non-boolean truthiness.
-- `isNewerInputSequence(next, previous)` / `shouldAcceptInput(...)` — 32-bit
-  wraparound-safe sequence comparison. The server should ignore stale inputs.
-- `INPUT_RATE_HZ` — expected client send rate (server tick rate).
-- `EMPTY_INPUT` / `createEmptyInput(seq)` — neutral input.
+## Assumptions / Baselines (not explicit in spec)
 
-The server must validate every payload before forwarding it to
-`IPhysicsWorld.queueInput`. Clients send inputs only; they never send position,
-damage, score, or cooldown state.
-
-## `IPhysicsWorld` Module Boundary
-
-`/server/physics` implements this interface; game-mode handlers consume it.
-
-```ts
-interface IPhysicsWorld {
-  readonly arenaRadius: number;
-
-  addPlayer(spawn: PlayerSpawn): void;
-  removePlayer(playerId: string): void;
-  setPlayerLoadout(playerId: string, weapon: WeaponId, sockets: readonly WeaponId[]): void;
-  queueInput(playerId: string, input: PlayerInput): void;
-
-  spawnProjectile(request: ProjectileSpawnRequest): string;
-  applyRadialDamage(request: RadialDamageRequest): readonly DamageEvent[];
-
-  tick(deltaSeconds: number): PhysicsTickResult;
-
-  getPlayerSnapshot(playerId: string): PhysicsPlayerSnapshot | undefined;
-  getPlayerSnapshots(): readonly PhysicsPlayerSnapshot[];
-
-  dispose(): void;
-}
-```
-
-`PhysicsTickResult` emits `damageEvents`, `eliminations`,
-`destroyedDestructibles`, and `pickups`. Physics owns simulation; the game-mode
-layer owns scoring, respawns, win conditions, and state mutation.
-
-## Assumptions and Ambiguities
-
-1. **Arena units and dimensions** are not specified in CONTEXT.md. The shared
-   baselines above are used by both server and client.
-2. **Acceleration, chassis radii, projectile speeds/lifetimes, and recoil
-   impulses** are not specified. They are implementation baselines derived from
-   the requested feel and must be tuned against telemetry.
-3. **Socket counts** interpret “2 Side” as one left + one right hardpoint.
-   Heavy’s “2 Front” becomes two ordered front sockets.
-4. **Ammo** is not part of the vertical slice. `infiniteAmmo` is recorded in
-   weapon data; the server may add ammo/reload state later without changing the
-   schema contract.
-5. **Respawn delay** (3s) is an added baseline; CONTEXT.md does not define one.
-6. **TDM team sizes** are represented as 2–8 total players; concrete 3v3/4v4
-   assignment belongs to the room/game-mode agent.
-7. **Gun Game score limit** is unused; progression is driven by `gunGameLevel`
-   and `GUN_GAME_SEQUENCE`.
+- Arena/world units, accel/radii/projectile speeds/lifetimes/spread values.
+- `RECOIL_IMPULSE`: None 0, Low 45, Medium 90, High 160.
+- Laser heat model (35 heat/s, 28 cool/s, 100 max, 1.8s lockout) to satisfy "overheating".
+- Pickup lifetime 18s, crate drop weights, pillar sentinel HP 9999.
+- `lastScoreTick` uses server tick as score timestamp for tie-breaker #3.
+- `scoreLimit` for Gun Game is 0 (progression by tiers). 
 
 ## Change Log
 
 | Date | Change |
 | :--- | :--- |
-| Phase 1 | Initial contracts: enums, Section 4 balancing tables, arena/physics baselines, match rules, Colyseus schemas, `player-input` protocol, `IPhysicsWorld`. |
+| Phase 1 | Initial Vertical Slice contracts. |
+| Phase 2 prep | Expanded to full spec: all 3 chassis traits, all 8 weapons (incl. heat), all 4 power-ups, arena/destructible/pickup/drop constants, FFA/TDM/GunGame rules + scoring + edge-case timers, additive schema fields for HUD/teams/power-ups/kill feed/pickups, physics interface pickup/drop events. |

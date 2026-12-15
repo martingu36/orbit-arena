@@ -1,4 +1,4 @@
-import { DestructibleKind } from "../enums.js";
+import { DestructibleKind, PickupKind, PowerUpId, WeaponId } from "../enums.js";
 
 /**
  * Arena dimensions are not specified numerically in CONTEXT.md. These are the
@@ -24,6 +24,8 @@ export interface DestructibleStats {
   readonly dropsPickup: boolean;
   readonly explosionDamage: number;
   readonly explosionRadius: number;
+  /** Knockback impulse applied to nearby players on explosion. */
+  readonly explosionImpulse: number;
 }
 
 export const DESTRUCTIBLE_STATS: Readonly<Record<DestructibleKind, DestructibleStats>> = {
@@ -36,6 +38,7 @@ export const DESTRUCTIBLE_STATS: Readonly<Record<DestructibleKind, DestructibleS
     dropsPickup: true,
     explosionDamage: 0,
     explosionRadius: 0,
+    explosionImpulse: 0,
   },
   [DestructibleKind.PlasmaBarrel]: {
     id: DestructibleKind.PlasmaBarrel,
@@ -46,6 +49,7 @@ export const DESTRUCTIBLE_STATS: Readonly<Record<DestructibleKind, DestructibleS
     dropsPickup: false,
     explosionDamage: 45,
     explosionRadius: 140,
+    explosionImpulse: 220,
   },
 };
 
@@ -54,7 +58,33 @@ export const ARENA_CONTENT = {
   plasmaBarrels: 4,
   indestructiblePillars: 6,
   pillarRadius: 42,
+  pillarMaxHealth: 9999,
+  pickupRadius: 28,
+  pickupLifetimeSeconds: 18,
+  weaponDropChance: 0.6,
+  powerUpDropChance: 0.4,
 } as const;
+
+export interface PickupDropRule {
+  readonly kind: PickupKind;
+  readonly id: WeaponId | PowerUpId;
+  readonly weight: number;
+}
+
+/** Supply crate drop table (weights are relative). */
+export const CRATE_DROP_TABLE: readonly PickupDropRule[] = [
+  { kind: PickupKind.Weapon, id: WeaponId.Shotgun, weight: 18 },
+  { kind: PickupKind.Weapon, id: WeaponId.MachineGun, weight: 18 },
+  { kind: PickupKind.Weapon, id: WeaponId.SniperRifle, weight: 10 },
+  { kind: PickupKind.Weapon, id: WeaponId.MissileLauncher, weight: 8 },
+  { kind: PickupKind.Weapon, id: WeaponId.GrenadeLauncher, weight: 10 },
+  { kind: PickupKind.Weapon, id: WeaponId.LaserCannon, weight: 10 },
+  { kind: PickupKind.Weapon, id: WeaponId.CircularSaw, weight: 6 },
+  { kind: PickupKind.PowerUp, id: PowerUpId.Repair, weight: 22 },
+  { kind: PickupKind.PowerUp, id: PowerUpId.Overdrive, weight: 14 },
+  { kind: PickupKind.PowerUp, id: PowerUpId.MagneticShield, weight: 14 },
+  { kind: PickupKind.PowerUp, id: PowerUpId.Multiplier, weight: 10 },
+] as const;
 
 export const PHYSICS = {
   gravity: 0,

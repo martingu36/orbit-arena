@@ -83,6 +83,12 @@ export enum DestructibleKind {
   PlasmaBarrel = 1,
 }
 
+export enum PickupKind {
+  None = 0,
+  Weapon = 1,
+  PowerUp = 2,
+}
+
 export const ALL_CHASSIS_IDS: readonly ChassisId[] = [
   ChassisId.Standard,
   ChassisId.Scout,
@@ -112,3 +118,10 @@ export const ALL_GAME_MODES: readonly GameMode[] = [
   GameMode.TDM,
   GameMode.GunGame,
 ];
+
+export const TEAM_IDS: readonly TeamId[] = [TeamId.Blue, TeamId.Red];
+
+export function isTeamMode(mode: GameMode): boolean {
+  return mode === GameMode.TDM;
+}
+

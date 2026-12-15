@@ -24,8 +24,18 @@ export interface WeaponStats {
   readonly bounces: number;
   readonly pierceDestructibles: boolean;
   readonly continuous: boolean;
+  /** Damage application rate for continuous weapons (ticks per second). */
   readonly tickRate: number;
+  /** Melee/contact damage per hit tick. */
   readonly contactDamage: number;
+  /** Heat gained per second while firing (continuous weapons). 0 = no heat. */
+  readonly heatPerSecond: number;
+  /** Heat dissipated per second while not overheated/firing. */
+  readonly heatCooldownPerSecond: number;
+  /** Heat level that triggers overheat lockout. */
+  readonly maxHeat: number;
+  /** Seconds weapon remains locked after overheating. */
+  readonly overheatLockoutSeconds: number;
 }
 
 /** Physical impulse applied to the firing chassis, opposite to the shot. */
@@ -63,6 +73,10 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     continuous: false,
     tickRate: 0,
     contactDamage: 0,
+    heatPerSecond: 0,
+    heatCooldownPerSecond: 0,
+    maxHeat: 0,
+    overheatLockoutSeconds: 0,
   },
   [WeaponId.Shotgun]: {
     id: WeaponId.Shotgun,
@@ -85,6 +99,10 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     continuous: false,
     tickRate: 0,
     contactDamage: 0,
+    heatPerSecond: 0,
+    heatCooldownPerSecond: 0,
+    maxHeat: 0,
+    overheatLockoutSeconds: 0,
   },
   [WeaponId.MachineGun]: {
     id: WeaponId.MachineGun,
@@ -107,6 +125,10 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     continuous: false,
     tickRate: 0,
     contactDamage: 0,
+    heatPerSecond: 0,
+    heatCooldownPerSecond: 0,
+    maxHeat: 0,
+    overheatLockoutSeconds: 0,
   },
   [WeaponId.SniperRifle]: {
     id: WeaponId.SniperRifle,
@@ -129,6 +151,10 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     continuous: false,
     tickRate: 0,
     contactDamage: 0,
+    heatPerSecond: 0,
+    heatCooldownPerSecond: 0,
+    maxHeat: 0,
+    overheatLockoutSeconds: 0,
   },
   [WeaponId.MissileLauncher]: {
     id: WeaponId.MissileLauncher,
@@ -151,6 +177,10 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     continuous: false,
     tickRate: 0,
     contactDamage: 0,
+    heatPerSecond: 0,
+    heatCooldownPerSecond: 0,
+    maxHeat: 0,
+    overheatLockoutSeconds: 0,
   },
   [WeaponId.GrenadeLauncher]: {
     id: WeaponId.GrenadeLauncher,
@@ -173,6 +203,10 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     continuous: false,
     tickRate: 0,
     contactDamage: 0,
+    heatPerSecond: 0,
+    heatCooldownPerSecond: 0,
+    maxHeat: 0,
+    overheatLockoutSeconds: 0,
   },
   [WeaponId.LaserCannon]: {
     id: WeaponId.LaserCannon,
@@ -195,6 +229,10 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     continuous: true,
     tickRate: 10,
     contactDamage: 0,
+    heatPerSecond: 35,
+    heatCooldownPerSecond: 28,
+    maxHeat: 100,
+    overheatLockoutSeconds: 1.8,
   },
   [WeaponId.CircularSaw]: {
     id: WeaponId.CircularSaw,
@@ -217,6 +255,10 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     continuous: true,
     tickRate: 0,
     contactDamage: 25,
+    heatPerSecond: 0,
+    heatCooldownPerSecond: 0,
+    maxHeat: 0,
+    overheatLockoutSeconds: 0,
   },
 };
 

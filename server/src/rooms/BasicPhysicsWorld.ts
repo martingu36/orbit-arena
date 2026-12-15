@@ -1,4 +1,4 @@
-import {
+﻿import {
   ARENA,
   CHASSIS_STATS,
   CHASSIS_SOCKET_SLOTS,
@@ -246,6 +246,7 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
       eliminations,
       destroyedDestructibles: [],
       pickups: [],
+      pickupCollections: [],
     };
   }
 
@@ -298,111 +299,64 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
 
     if (input) {
       player.aimAngle = input.aimAngle;
+      player.vx += input.moveX * stats.acceleration * deltaSeconds;
+      player.vy += input.moveY * stats.acceleration * deltaSeconds;
 
-      const inputLength = Math.hypot(input.moveX, input.moveY);
-      if (inputLength > 0) {
-        player.vx += input.moveX * stats.acceleration * deltaSeconds;
-        player.vy += input.moveY * stats.acceleration * deltaSeconds;
-      }
-
-      const speed = Math.hypot(player.vx, player.vy);
-      if (speed > stats.maxSpeed) {
-        const scale = stats.maxSpeed / speed;
-        player.vx *= scale;
-        player.vy *= scale;
-      }
-
-      if (input.isFiring) {
-        this.tryFire(player, damageEvents, eliminations);
+      if (input.isFiring && player.fireCooldownSeconds <= 0) {
+        this.fireWeapon(player, input);
       }
     }
 
-    const damping = Math.pow(
-      PHYSICS.linearDampingPerSecond,
-      deltaSeconds,
-    );
-    player.vx *= damping;
-    player.vy *= damping;
+    const speed = Math.hypot(player.vx, player.vy);
+    const maxSpeed = stats.maxSpeed;
+    if (speed > maxSpeed && speed > 0) {
+      const scale = maxSpeed / speed;
+      player.vx *= scale;
+      player.vy *= scale;
+    }
+
     player.x += player.vx * deltaSeconds;
     player.y += player.vy * deltaSeconds;
 
-    this.constrainPlayer(player);
+    this.applyArenaContainment(player);
+
+    const damping = Math.max(0, 1 - PHYSICS.linearDampingPerSecond * deltaSeconds);
+    player.vx *= damping;
+    player.vy *= damping;
   }
 
-  private tryFire(
-    player: SimPlayer,
-    damageEvents: DamageEvent[],
-    eliminations: EliminationEvent[],
-  ): void {
-    if (player.fireCooldownSeconds > 0) {
+  private fireWeapon(player: SimPlayer, input: PlayerInput): void {
+    const weapon = WEAPON_STATS[player.equippedWeapon];
+    if (weapon.fireRate <= 0) {
       return;
     }
 
-    const stats = WEAPON_STATS[player.equippedWeapon];
-    const chassis = CHASSIS_STATS[player.chassis];
+    const dirX = Math.cos(input.aimAngle);
+    const dirY = Math.sin(input.aimAngle);
+    const muzzle = playerRadius(player) + weapon.projectileRadius + 2;
 
-    const cooldown =
-      stats.fireRate > 0
-        ? 1 / stats.fireRate
-        : stats.tickRate > 0
-          ? 1 / stats.tickRate
-          : 1 / MATCH_CONFIG.tickRate;
-    player.fireCooldownSeconds = cooldown;
+    this.spawnProjectile({
+      ownerId: player.id,
+      weapon: weapon.id,
+      kind: ProjectileKind.Bullet,
+      origin: { x: player.x + dirX * muzzle, y: player.y + dirY * muzzle },
+      direction: { x: dirX, y: dirY },
+      speed: weapon.projectileSpeed,
+      damage: weapon.damage,
+      radius: weapon.projectileRadius,
+      lifetimeSeconds: weapon.projectileLifetimeSeconds,
+      explosive: weapon.explosive,
+      explosionRadius: weapon.explosionRadius,
+      explosionDamage: weapon.explosionDamage,
+      bounces: weapon.bounces,
+      pierceDestructibles: weapon.pierceDestructibles,
+    });
 
-    if (stats.pellets <= 0 || stats.projectileSpeed <= 0) {
-      return;
-    }
-
-    const kind = stats.explosive
-      ? stats.bounces > 0
-        ? ProjectileKind.Grenade
-        : ProjectileKind.Explosive
-      : stats.continuous
-        ? ProjectileKind.Beam
-        : ProjectileKind.Bullet;
-
-    const pellets = Math.max(1, stats.pellets);
-    for (let index = 0; index < pellets; index += 1) {
-      const spreadOffset =
-        pellets > 1
-          ? ((index / (pellets - 1)) - 0.5) * 2 * stats.spreadRadians
-          : 0;
-      const angle = player.aimAngle + spreadOffset;
-      const dirX = Math.cos(angle);
-      const dirY = Math.sin(angle);
-      const muzzleDistance = chassis.radius + stats.projectileRadius + 2;
-
-      this.spawnProjectile({
-        ownerId: player.id,
-        weapon: stats.id,
-        kind,
-        origin: {
-          x: player.x + dirX * muzzleDistance,
-          y: player.y + dirY * muzzleDistance,
-        },
-        direction: { x: dirX, y: dirY },
-        speed: stats.projectileSpeed,
-        damage: stats.damage,
-        radius: stats.projectileRadius,
-        lifetimeSeconds: stats.projectileLifetimeSeconds,
-        explosive: stats.explosive,
-        explosionRadius: stats.explosionRadius,
-        explosionDamage: stats.explosionDamage,
-        bounces: stats.bounces,
-        pierceDestructibles: stats.pierceDestructibles,
-      });
-    }
-
-    const recoil = RECOIL_IMPULSE[stats.recoil] / Math.max(0.1, chassis.mass);
-    if (recoil > 0) {
-      player.vx -= Math.cos(player.aimAngle) * recoil;
-      player.vy -= Math.sin(player.aimAngle) * recoil;
-    }
-
-    // Keep the local reference explicit so future hit-scan weapons can reuse
-    // the same damage pipeline.
-    void damageEvents;
-    void eliminations;
+    const recoil = RECOIL_IMPULSE[weapon.recoil];
+    const mass = CHASSIS_STATS[player.chassis].mass;
+    player.vx -= (dirX * recoil) / Math.max(0.001, mass);
+    player.vy -= (dirY * recoil) / Math.max(0.001, mass);
+    player.fireCooldownSeconds = 1 / weapon.fireRate;
   }
 
   private stepProjectiles(
@@ -410,45 +364,48 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
     damageEvents: DamageEvent[],
     eliminations: EliminationEvent[],
   ): void {
-    for (const [id, projectile] of this.projectiles) {
+    for (const [id, projectile] of Array.from(this.projectiles.entries())) {
       projectile.lifetimeRemainingSeconds -= deltaSeconds;
       if (projectile.lifetimeRemainingSeconds <= 0) {
-        this.detonateOrRemove(
-          id,
-          projectile,
-          damageEvents,
-          eliminations,
-          projectile.explosive,
-        );
+        this.projectiles.delete(id);
         continue;
       }
 
       projectile.x += projectile.vx * deltaSeconds;
       projectile.y += projectile.vy * deltaSeconds;
 
-      const wall = this.bounceOffWall(projectile);
-      if (wall === "bounced") {
-        continue;
-      }
-      if (wall === "escaped") {
-        this.detonateOrRemove(
-          id,
-          projectile,
-          damageEvents,
-          eliminations,
-          projectile.explosive,
-        );
-        continue;
-      }
-
-      const hit = this.findPlayerHit(projectile);
-      if (!hit) {
-        continue;
+      const distanceFromCenter = Math.hypot(projectile.x, projectile.y);
+      const maxDistance = ARENA.radius - projectile.radius;
+      if (distanceFromCenter > maxDistance) {
+        if (projectile.bouncesRemaining > 0 && distanceFromCenter > 0) {
+          const nx = projectile.x / distanceFromCenter;
+          const ny = projectile.y / distanceFromCenter;
+          const dot = projectile.vx * nx + projectile.vy * ny;
+          projectile.vx = (projectile.vx - 2 * dot * nx) * PHYSICS.projectileWallBounceRestitution;
+          projectile.vy = (projectile.vy - 2 * dot * ny) * PHYSICS.projectileWallBounceRestitution;
+          projectile.x = nx * maxDistance;
+          projectile.y = ny * maxDistance;
+          projectile.bouncesRemaining -= 1;
+        } else {
+          this.projectiles.delete(id);
+          continue;
+        }
       }
 
-      if (projectile.damage > 0) {
+      let hit = false;
+      for (const player of this.players.values()) {
+        if (!player.isAlive || player.id === projectile.ownerId) {
+          continue;
+        }
+        const dx = player.x - projectile.x;
+        const dy = player.y - projectile.y;
+        const minDistance = playerRadius(player) + projectile.radius;
+        if (dx * dx + dy * dy > minDistance * minDistance) {
+          continue;
+        }
+
         const outcome = this.damagePlayer(
-          hit,
+          player,
           projectile.damage,
           projectile.ownerId,
           projectile.weapon,
@@ -457,96 +414,30 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
         if (outcome.elimination) {
           eliminations.push(outcome.elimination);
         }
+        hit = true;
+        break;
       }
 
-      if (projectile.explosive) {
-        this.detonateOrRemove(id, projectile, damageEvents, eliminations, true);
-      } else {
+      if (hit) {
         this.projectiles.delete(id);
       }
     }
   }
 
-  private bounceOffWall(
-    projectile: SimProjectile,
-  ): "in-bounds" | "bounced" | "escaped" {
-    const limit = this.arenaRadius - projectile.radius;
-    const distance = Math.hypot(projectile.x, projectile.y);
-    if (distance <= limit) {
-      return "in-bounds";
-    }
-
-    if (projectile.bouncesRemaining <= 0) {
-      return "escaped";
-    }
-
-    projectile.bouncesRemaining -= 1;
-    const normalX = distance > 0 ? projectile.x / distance : 0;
-    const normalY = distance > 0 ? projectile.y / distance : 0;
-    const dot = projectile.vx * normalX + projectile.vy * normalY;
-    const restitution = PHYSICS.projectileWallBounceRestitution;
-
-    projectile.vx = (projectile.vx - 2 * dot * normalX) * restitution;
-    projectile.vy = (projectile.vy - 2 * dot * normalY) * restitution;
-    projectile.x = normalX * limit;
-    projectile.y = normalY * limit;
-
-    return "bounced";
-  }
-
-  private findPlayerHit(
-    projectile: SimProjectile,
-  ): SimPlayer | undefined {
-    for (const player of this.players.values()) {
-      if (!player.isAlive || player.id === projectile.ownerId) {
-        continue;
-      }
-
-      const radius = CHASSIS_STATS[player.chassis].radius;
-      const distance = Math.hypot(
-        player.x - projectile.x,
-        player.y - projectile.y,
-      );
-      if (distance <= radius + projectile.radius) {
-        return player;
-      }
-    }
-
-    return undefined;
-  }
-
-  private detonateOrRemove(
-    id: string,
-    projectile: SimProjectile,
-    damageEvents: DamageEvent[],
-    eliminations: EliminationEvent[],
-    detonate: boolean,
-  ): void {
-    this.projectiles.delete(id);
-
-    if (!detonate || projectile.explosionRadius <= 0) {
+  private applyArenaContainment(player: SimPlayer): void {
+    const distance = Math.hypot(player.x, player.y);
+    const maxDistance = ARENA.radius - playerRadius(player);
+    if (distance <= maxDistance || distance === 0) {
       return;
     }
-
-    const events = this.applyRadialDamage({
-      sourcePlayerId: projectile.ownerId,
-      weapon: projectile.weapon,
-      center: { x: projectile.x, y: projectile.y },
-      radius: projectile.explosionRadius,
-      damage: projectile.explosionDamage,
-      impulse: PHYSICS.barrelExplosionImpulse,
-    });
-
-    for (const event of events) {
-      damageEvents.push(event);
-      if (event.fatal) {
-        eliminations.push({
-          killerId: projectile.ownerId,
-          victimId: event.targetPlayerId,
-          weapon: projectile.weapon,
-          assistedBy: [],
-        });
-      }
+    const nx = player.x / distance;
+    const ny = player.y / distance;
+    player.x = nx * maxDistance;
+    player.y = ny * maxDistance;
+    const outward = player.vx * nx + player.vy * ny;
+    if (outward > 0) {
+      player.vx -= outward * (1 + ARENA.wallRestitution) * nx;
+      player.vy -= outward * (1 + ARENA.wallRestitution) * ny;
     }
   }
 
@@ -556,25 +447,25 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
     sourcePlayerId: string | null,
     weapon: WeaponId,
   ): DamageOutcome {
-    let remaining = amount;
-
-    if (player.shield > 0) {
-      const absorbed = Math.min(player.shield, remaining);
-      player.shield -= absorbed;
-      remaining -= absorbed;
+    if (!player.isAlive || amount <= 0) {
+      return {
+        event: {
+          sourcePlayerId,
+          targetPlayerId: player.id,
+          amount: 0,
+          weapon,
+          fatal: false,
+        },
+        elimination: null,
+      };
     }
 
-    if (remaining > 0) {
-      player.health -= remaining;
-    }
-
-    const fatal = player.isAlive && player.health <= 0;
+    player.health = Math.max(0, player.health - amount);
+    const fatal = player.health <= 0;
     if (fatal) {
-      player.health = 0;
       player.isAlive = false;
       player.vx = 0;
       player.vy = 0;
-      player.lastInput = null;
     }
 
     return {
@@ -585,36 +476,16 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
         weapon,
         fatal,
       },
-      elimination: fatal
-        ? {
-            killerId: sourcePlayerId ?? player.id,
-            victimId: player.id,
-            weapon,
-            assistedBy: [],
-          }
-        : null,
+      elimination:
+        fatal && sourcePlayerId
+          ? {
+              killerId: sourcePlayerId,
+              victimId: player.id,
+              weapon,
+              assistedBy: [],
+            }
+          : null,
     };
-  }
-
-  private constrainPlayer(player: SimPlayer): void {
-    const radius = CHASSIS_STATS[player.chassis].radius;
-    const limit = this.arenaRadius - radius;
-    const distance = Math.hypot(player.x, player.y);
-    if (distance <= limit) {
-      return;
-    }
-
-    const normalX = distance > 0 ? player.x / distance : 0;
-    const normalY = distance > 0 ? player.y / distance : 0;
-    const dot = player.vx * normalX + player.vy * normalY;
-
-    if (dot > 0) {
-      player.vx = (player.vx - 2 * dot * normalX) * ARENA.wallRestitution;
-      player.vy = (player.vy - 2 * dot * normalY) * ARENA.wallRestitution;
-    }
-
-    player.x = normalX * limit;
-    player.y = normalY * limit;
   }
 
   private toSnapshot(player: SimPlayer): PhysicsPlayerSnapshot {
@@ -622,8 +493,8 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
       id: player.id,
       chassis: player.chassis,
       team: player.team,
-      position: { x: player.x, y: player.y } satisfies Vector2,
-      velocity: { x: player.vx, y: player.vy } satisfies Vector2,
+      position: { x: player.x, y: player.y },
+      velocity: { x: player.vx, y: player.vy },
       aimAngle: player.aimAngle,
       health: player.health,
       shield: player.shield,
@@ -632,4 +503,8 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
       weaponSockets: [...player.sockets],
     };
   }
+}
+
+function playerRadius(player: SimPlayer): number {
+  return CHASSIS_STATS[player.chassis].radius;
 }

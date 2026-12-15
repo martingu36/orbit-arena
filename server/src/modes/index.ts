@@ -1,22 +1,23 @@
-import { GameMode } from "shared";
+﻿import { GameMode } from "shared";
 import { FFAMode } from "./ffa.js";
+import { TDMode } from "./tdm.js";
+import { GunGameMode } from "./gungame.js";
 import type { IGameMode } from "./types.js";
 
 export { FFAMode } from "./ffa.js";
+export { TDMode } from "./tdm.js";
+export { GunGameMode } from "./gungame.js";
 export type { IGameMode, WinnerResolution } from "./types.js";
 
-/**
- * Vertical slice: FFA is the only fully implemented mode. TDM and Gun Game
- * have shared contracts but no rule engine yet.
- */
 export function createGameMode(mode: GameMode): IGameMode {
   switch (mode) {
     case GameMode.FFA:
       return new FFAMode();
-
+    case GameMode.TDM:
+      return new TDMode();
+    case GameMode.GunGame:
+      return new GunGameMode();
     default:
-      throw new Error(
-        `Game mode ${mode} is not implemented in the vertical slice.`,
-      );
+      return new FFAMode();
   }
 }

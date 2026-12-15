@@ -25,13 +25,13 @@ export class ArenaView {
   }
 
   pulseImpact(angle: number, strength = 1): void {
-    if (this.impacts.length >= 20) {
+    if (this.impacts.length >= 24) {
       this.impacts.shift();
     }
     this.impacts.push({
       angle,
-      life: 0.5,
-      maxLife: 0.5,
+      life: 0.55,
+      maxLife: 0.55,
       strength,
     });
   }
@@ -41,7 +41,6 @@ export class ArenaView {
       impact.life -= deltaSeconds;
     }
     this.impacts = this.impacts.filter((impact) => impact.life > 0);
-
     this.drawContainmentRing(timeSeconds);
   }
 
@@ -50,74 +49,59 @@ export class ArenaView {
     const innerRadius = ARENA.radius - ARENA.floorInset;
 
     g.circle(0, 0, outerRadius).fill(0x101722);
-    g.circle(0, 0, outerRadius).stroke({
-      width: 3,
-      color: 0x060a10,
-      alpha: 0.9,
-    });
+    g.circle(0, 0, outerRadius).stroke({ width: 3, color: 0x060a10, alpha: 0.9 });
     g.circle(0, 0, ARENA.radius + 9).fill(0x172230);
     g.circle(0, 0, ARENA.radius).fill(COLORS.floor);
     g.circle(0, 0, innerRadius).fill(COLORS.floorInner);
-    g.circle(0, 0, innerRadius).stroke({
-      width: 5,
-      color: 0x1b2430,
-      alpha: 0.9,
-    });
+    g.circle(0, 0, innerRadius).stroke({ width: 5, color: 0x1b2430, alpha: 0.9 });
 
-    for (let i = 0; i < 12; i += 1) {
-      const angle = (i / 12) * TAU;
-      const startRadius = ARENA.radius * 0.3;
-      g.moveTo(
-        Math.cos(angle) * startRadius,
-        Math.sin(angle) * startRadius,
-      )
-        .lineTo(Math.cos(angle) * innerRadius, Math.sin(angle) * innerRadius)
-        .stroke({ width: 1.5, color: COLORS.floorLine, alpha: 0.16 });
+    // steel panels / quadrilateral plating
+    for (let i = 0; i < 8; i += 1) {
+      const a = (i / 8) * TAU + Math.PI / 8;
+      const mid = a + TAU / 16;
+      g.moveTo(Math.cos(a) * (ARENA.radius * 0.1), Math.sin(a) * (ARENA.radius * 0.1))
+        .lineTo(Math.cos(a) * innerRadius, Math.sin(a) * innerRadius)
+        .stroke({ width: 2, color: COLORS.floorLine, alpha: 0.16 });
+      this.prepareArc(g, ARENA.radius * 0.62, a + 0.03, a + TAU / 8 - 0.03);
+      g.stroke({ width: 2, color: COLORS.floorLine, alpha: 0.13 });
+      g.moveTo(Math.cos(mid) * (ARENA.radius * 0.34), Math.sin(mid) * (ARENA.radius * 0.34))
+        .lineTo(Math.cos(mid) * (ARENA.radius * 0.78), Math.sin(mid) * (ARENA.radius * 0.78))
+        .stroke({ width: 1.5, color: COLORS.tactical, alpha: 0.08 });
     }
 
-    const octagonRadius = ARENA.radius * 0.8;
-    const octagon = this.polygonPoints(octagonRadius, 8, Math.PI / 8);
-    g.poly(octagon, true)
-      .stroke({ width: 7, color: COLORS.tactical, alpha: 0.1 })
-      .poly(octagon, true)
-      .stroke({ width: 2, color: COLORS.tactical, alpha: 0.24 });
+    const outerOct = this.polygonPoints(ARENA.radius * 0.82, 8, Math.PI / 8);
+    g.poly(outerOct, true)
+      .stroke({ width: 8, color: COLORS.tactical, alpha: 0.08 })
+      .poly(outerOct, true)
+      .stroke({ width: 2, color: COLORS.tactical, alpha: 0.28 });
+    const innerOct = this.polygonPoints(ARENA.radius * 0.48, 8, Math.PI / 8);
+    g.poly(innerOct, true).stroke({ width: 2, color: COLORS.floorLine, alpha: 0.28 });
 
-    const innerOctagon = this.polygonPoints(ARENA.radius * 0.46, 8, Math.PI / 8);
-    g.poly(innerOctagon, true).stroke({
-      width: 2,
-      color: COLORS.floorLine,
-      alpha: 0.25,
-    });
-
-    g.circle(0, 0, ARENA.radius * 0.31).stroke({
-      width: 3,
-      color: COLORS.containment,
-      alpha: 0.16,
-    });
-    g.circle(0, 0, ARENA.radius * 0.08).stroke({
-      width: 4,
-      color: COLORS.containmentWarm,
-      alpha: 0.2,
-    });
-    g.circle(0, 0, 8).fill({ color: COLORS.tactical, alpha: 0.18 });
+    // central combat circle + spawn zones
+    g.circle(0, 0, ARENA.radius * 0.31).stroke({ width: 3, color: COLORS.containment, alpha: 0.16 });
+    g.circle(0, 0, ARENA.radius * 0.09).stroke({ width: 4, color: COLORS.containmentWarm, alpha: 0.2 });
+    g.circle(0, 0, 8).fill({ color: COLORS.tactical, alpha: 0.2 });
 
     for (let i = 0; i < 4; i += 1) {
       const angle = (i / 4) * TAU + Math.PI / 4;
-      this.prepareArc(
-        g,
-        ARENA.radius * 0.66,
-        angle - 0.24,
-        angle + 0.24,
-      );
-      g.stroke({
-        width: 16,
+      const r = ARENA.radius * 0.68;
+      const x = Math.cos(angle) * r;
+      const y = Math.sin(angle) * r;
+      g.circle(x, y, 52).stroke({
+        width: 2,
         color: i % 2 === 0 ? COLORS.containment : COLORS.containmentWarm,
-        alpha: 0.08,
+        alpha: 0.2,
       });
+      g.circle(x, y, 6).fill({
+        color: i % 2 === 0 ? COLORS.containment : COLORS.containmentWarm,
+        alpha: 0.18,
+      });
+      this.prepareArc(g, ARENA.radius * 0.68, angle - 0.24, angle + 0.24);
+      g.stroke({ width: 16, color: i % 2 === 0 ? COLORS.containment : COLORS.containmentWarm, alpha: 0.08 });
     }
 
-    for (let i = 0; i < 36; i += 1) {
-      const angle = (i / 36) * TAU;
+    for (let i = 0; i < 40; i += 1) {
+      const angle = (i / 40) * TAU;
       const radius = ARENA.radius + ARENA.wallThickness * 0.46;
       const x = Math.cos(angle) * radius;
       const y = Math.sin(angle) * radius;

@@ -1,4 +1,4 @@
-import { WeaponId } from "shared";
+import { PowerUpId, TeamId, WeaponId } from "shared";
 
 export const COLORS = {
   space: 0x050810,
@@ -15,6 +15,8 @@ export const COLORS = {
   containmentWarm: 0xffc861,
   local: 0x2ef2ff,
   localAccent: 0xffd166,
+  teamBlue: 0x4fc3ff,
+  teamRed: 0xff5a6a,
   shadow: 0x0b1119,
   socket: 0x111821,
   socketRing: 0x40546b,
@@ -23,9 +25,13 @@ export const COLORS = {
   healthLow: 0xff5d6c,
   shield: 0x55d8ff,
   white: 0xffffff,
+  pillar: 0x6b7c90,
+  pillarDark: 0x2a3442,
+  crate: 0x4b5666,
+  barrel: 0x5a2b1c,
 } as const;
 
-const RIVAL_COLORS = [0xff4d6d, 0xff8a3d, 0xa66bff, 0xff6ec7, 0x5b8cff, 0x68e07b];
+const RIVAL_COLORS = [0xff4d6d, 0xff8a3d, 0xa66bff, 0xff6ec7, 0xffbf69, 0xc86bfa];
 
 const WEAPON_COLORS: Record<number, number> = {
   [WeaponId.BasePistol]: 0xfff2a8,
@@ -38,8 +44,19 @@ const WEAPON_COLORS: Record<number, number> = {
   [WeaponId.CircularSaw]: 0xffd166,
 };
 
+const POWER_UP_COLORS: Record<number, number> = {
+  [PowerUpId.Repair]: 0x67ff9a,
+  [PowerUpId.Overdrive]: 0xffb347,
+  [PowerUpId.MagneticShield]: 0x66d9ff,
+  [PowerUpId.Multiplier]: 0xfff06a,
+};
+
 export function weaponColor(weapon: number): number {
   return WEAPON_COLORS[weapon] ?? 0xfff2a8;
+}
+
+export function powerUpColor(powerUp: number): number {
+  return POWER_UP_COLORS[powerUp] ?? COLORS.containment;
 }
 
 export function rivalColor(id: string): number {
@@ -48,4 +65,10 @@ export function rivalColor(id: string): number {
     hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
   }
   return RIVAL_COLORS[hash % RIVAL_COLORS.length] ?? RIVAL_COLORS[0];
+}
+
+export function teamColor(team: TeamId, fallback: number): number {
+  if (team === TeamId.Blue) return COLORS.teamBlue;
+  if (team === TeamId.Red) return COLORS.teamRed;
+  return fallback;
 }

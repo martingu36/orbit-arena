@@ -10,4 +10,5 @@ export const DEFAULT_SERVER_URL = (() => {
 })();
 
 export const DEFAULT_ROOM_NAME = "ffa";
+export const QUICK_MATCH_ROOM_NAME = "quick";
 export const DEFAULT_PLAYER_NAME = "Orbiter";

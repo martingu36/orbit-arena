@@ -246,6 +246,7 @@ export class BasicPhysicsWorld implements IPhysicsWorld {
       eliminations,
       destroyedDestructibles: [],
       pickups: [],
+      pickupCollections: [],
     };
   }
 

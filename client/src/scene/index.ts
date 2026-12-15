@@ -6,5 +6,6 @@ export { ArenaView } from "./ArenaView";
 export { OrbiterView } from "./OrbiterView";
 export { ProjectileView } from "./ProjectileView";
 export { DestructibleView } from "./DestructibleView";
+export { PickupView } from "./PickupView";
 export { SpaceBackground } from "./SpaceBackground";
 export { SnapshotBuffer } from "./Interpolation";

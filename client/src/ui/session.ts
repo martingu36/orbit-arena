@@ -1,4 +1,4 @@
-import type { ChassisId, GameState } from "shared";
+import { GameMode, MATCH_CONFIG, type ChassisId, type GameState } from "shared";
 import { GameClient, type GameRoom } from "../network";
 
 export type SessionStatus = "idle" | "connecting" | "connected" | "error";
@@ -12,11 +12,18 @@ export interface SessionSnapshot {
   roomId: string;
   endpoint: string;
   roomName: string;
+  mode: GameMode;
+  requestedRoomCode: string;
 }
+
+export type JoinIntent = "quick" | "create" | "join";
 
 export interface JoinOptions {
   name: string;
   chassis: ChassisId;
+  mode: GameMode;
+  intent: JoinIntent;
+  roomCode?: string;
 }
 
 type SessionListener = (snapshot: SessionSnapshot) => void;
@@ -26,14 +33,40 @@ interface OrbitRoomWindow {
 }
 
 const DEFAULT_SERVER_URL = "ws://localhost:2567";
-const DEFAULT_ROOM_NAME = "ffa";
 
 function resolveEndpoint(): string {
   return import.meta.env.VITE_SERVER_URL || DEFAULT_SERVER_URL;
 }
 
-function resolveRoomName(): string {
-  return import.meta.env.VITE_FFA_ROOM_NAME || DEFAULT_ROOM_NAME;
+function modeRoomName(mode: GameMode): string {
+  switch (mode) {
+    case GameMode.TDM:
+      return "tdm";
+    case GameMode.GunGame:
+      return "gun-game";
+    default:
+      return "ffa";
+  }
+}
+
+function normalizeRoomCode(value: string): string {
+  return value.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 12);
+}
+
+export function createRoomCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let out = "";
+  for (let i = 0; i < 5; i += 1) out += chars[Math.floor(Math.random() * chars.length)];
+  return out;
+}
+
+function resolveRoomName(options: JoinOptions): string {
+  const base = modeRoomName(options.mode);
+  if (options.intent === "quick") {
+    return `${MATCH_CONFIG.quickMatchRoomPrefix}${base}`;
+  }
+  const code = normalizeRoomCode(options.roomCode ?? "");
+  return code ? `${base}_${code.toLowerCase()}` : `${base}_${createRoomCode().toLowerCase()}`;
 }
 
 function describeError(error: unknown): string {
@@ -56,6 +89,9 @@ class GameSession {
   private intentionalLeave = false;
   private readonly listeners = new Set<SessionListener>();
   private cleanupHandlers: Array<() => void> = [];
+  private activeRoomName = "ffa";
+  private activeMode: GameMode = GameMode.FFA;
+  private requestedRoomCode = "";
 
   get snapshot(): SessionSnapshot {
     const room = this.client?.getRoom() ?? null;
@@ -67,7 +103,9 @@ class GameSession {
       sessionId: this.sessionId,
       roomId: room?.roomId ?? "",
       endpoint: resolveEndpoint(),
-      roomName: resolveRoomName(),
+      roomName: this.activeRoomName,
+      mode: this.activeMode,
+      requestedRoomCode: this.requestedRoomCode,
     };
   }
 
@@ -85,6 +123,9 @@ class GameSession {
     this.status = "connecting";
     this.error = null;
     this.state = null;
+    this.activeMode = options.mode;
+    this.requestedRoomCode = normalizeRoomCode(options.roomCode ?? "");
+    this.activeRoomName = resolveRoomName(options);
     this.notify();
 
     const client = new GameClient(resolveEndpoint());
@@ -95,7 +136,8 @@ class GameSession {
       await client.connect({
         name: options.name,
         chassis: options.chassis,
-        roomName: resolveRoomName(),
+        roomName: this.activeRoomName,
+        mode: options.mode,
       });
 
       this.sessionId = client.sessionId;

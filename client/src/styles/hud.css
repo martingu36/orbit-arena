@@ -279,3 +279,36 @@ body::before {
   );
   mix-blend-mode: overlay;
 }
+
+/* --- Full HUD additions (UI agent) --- */
+.kill-feed-item {
+  animation: kill-feed-in 0.18s ease-out both;
+}
+
+@keyframes kill-feed-in {
+  from {
+    opacity: 0;
+    transform: translateX(-10px) translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) translateY(0);
+  }
+}
+
+.enemy-sensor-arrow {
+  width: 0;
+  height: 0;
+  transform-origin: center center;
+  transition: opacity 0.12s linear;
+}
+
+.entry-backdrop {
+  align-items: flex-start;
+}
+
+@media (min-width: 900px) {
+  .entry-backdrop {
+    align-items: center;
+  }
+}

@@ -1,4 +1,4 @@
-import "../styles/tailwind.generated.css";
+﻿import "../styles/tailwind.generated.css";
 import "../styles/hud.css";
 import { MatchPhase } from "shared";
 import { el } from "./dom";
@@ -34,6 +34,7 @@ session.subscribe((snapshot) => {
     entry.element.classList.remove("hidden");
     entry.setBusy(true);
     entry.setError(null);
+    entry.hideLobby();
     hud.setVisible(false);
     results.update(snapshot);
     return;
@@ -41,10 +42,19 @@ session.subscribe((snapshot) => {
 
   if (snapshot.status === "connected") {
     entry.setBusy(false);
-    entry.element.classList.add("hidden");
+    const phase = snapshot.state?.phase;
+    const inLobby = phase === MatchPhase.Waiting || phase === MatchPhase.Warmup;
+    const showingResults = phase === MatchPhase.Results;
+    const inMatch = phase === MatchPhase.Active || phase === MatchPhase.SuddenDeath;
 
-    const showingResults = snapshot.state?.phase === MatchPhase.Results;
-    hud.setVisible(!showingResults);
+    entry.element.classList.toggle("hidden", inMatch || showingResults);
+    if (inLobby) {
+      entry.showLobby(snapshot);
+    } else {
+      entry.hideLobby();
+    }
+
+    hud.setVisible(inMatch);
     hud.update(snapshot);
     results.update(snapshot);
     return;
@@ -52,6 +62,7 @@ session.subscribe((snapshot) => {
 
   entry.setBusy(false);
   entry.element.classList.remove("hidden");
+  entry.hideLobby();
   entry.setError(snapshot.status === "error" ? snapshot.error : null);
   hud.setVisible(false);
   results.update(snapshot);

@@ -1,0 +1,989 @@
+﻿import { Room } from "@colyseus/core";
+import type { Client, Delayed } from "@colyseus/core";
+import {
+  ALL_CHASSIS_IDS,
+  ALL_GAME_MODES,
+  ARENA,
+  CHASSIS_SOCKET_SLOTS,
+  CHASSIS_STATS,
+  GUN_GAME_SEQUENCE,
+  GameMode,
+  GameState,
+  INPUT_MESSAGE,
+  MATCH_CONFIG,
+  MatchPhase,
+  MODE_RULES,
+  PlayerState,
+  ProjectileState,
+  STARTING_WEAPON_ID,
+  TDM_TEAMS,
+  TeamId,
+  isTeamMode,
+  sanitizePlayerInput,
+  shouldAcceptInput,
+} from "shared";
+import type {
+  ChassisId,
+  IPhysicsWorld,
+  PhysicsPlayerSnapshot,
+  PlayerInput,
+  PlayerSpawn,
+  ProjectileKind,
+  WeaponId,
+} from "shared";
+import type { ProjectileSnapshot } from "./BasicPhysicsWorld.js";
+import { createPhysicsWorld } from "./physicsFactory.js";
+import { createGameMode } from "../modes/index.js";
+import type { IGameMode } from "../modes/index.js";
+
+interface ProjectileSnapshotProvider {
+  getProjectileSnapshots(): readonly ProjectileSnapshot[];
+}
+
+interface RawProjectileRecord {
+  readonly id: string;
+  readonly ownerId: string;
+  readonly weapon: WeaponId;
+  readonly kind: ProjectileKind;
+  readonly x: number;
+  readonly y: number;
+  readonly vx: number;
+  readonly vy: number;
+  readonly radius: number;
+  readonly damage: number;
+  readonly explosive: boolean;
+  readonly explosionRadius: number;
+  readonly explosionDamage: number;
+  readonly bouncesRemaining: number;
+  readonly pierceDestructibles: boolean;
+  readonly lifetimeRemainingSeconds?: number;
+  readonly lifetimeSeconds?: number;
+}
+
+interface ProjectileRecordProvider {
+  readonly projectiles?: ReadonlyMap<string, RawProjectileRecord>;
+}
+
+interface JoinOptions {
+  readonly name: string;
+  readonly chassis: ChassisId;
+  readonly requestedMode: GameMode | null;
+  readonly isPrivate: boolean;
+}
+
+interface SpawnPoint {
+  readonly x: number;
+  readonly y: number;
+  readonly facingAngle: number;
+}
+
+const MAX_PLAYERS = 8;
+
+function spawnSlotCount(mode: GameMode): number {
+  return MODE_RULES[mode].maxPlayers;
+}
+
+/**
+ * Authoritative room for FFA/TDM/Gun Game. Owns match lifecycle, input
+ * ingestion, scoring, respawns, disconnect/forfeit and tie-breaker rules.
+ * Physics is stepped through the shared `IPhysicsWorld` boundary.
+ */
+export class ArenaRoom extends Room<{ state: GameState }> {
+  private mode!: IGameMode;
+  private physics!: IPhysicsWorld;
+
+  private readonly pendingInputs = new Map<string, PlayerInput>();
+  private readonly spawnSlots = new Map<string, number>();
+  private nextSpawnSlot = 0;
+  private nextTeamIndex = 0;
+  private privateRoom = false;
+
+  private lonePlayerTimer: Delayed | null = null;
+  private warmupTimer: Delayed | null = null;
+
+  private readonly tickIntervalMs = 1000 / MATCH_CONFIG.tickRate;
+  private readonly fixedDeltaSeconds = 1 / MATCH_CONFIG.tickRate;
+
+  async onCreate(options: unknown): Promise<void> {
+    const requested = parseRequestedMode(options);
+    const modeId = requested ?? GameMode.FFA;
+    this.mode = createGameMode(modeId);
+
+    const rules = MODE_RULES[modeId];
+    this.maxClients = rules.maxPlayers;
+    this.autoDispose = true;
+    this.patchRate = this.tickIntervalMs;
+
+    this.setState(new GameState());
+    this.state.mode = modeId;
+    this.state.phase = MatchPhase.Waiting;
+    this.mode.configure(this.state);
+
+    const roomCode = readRoomCode(options);
+    if (roomCode !== null) {
+      this.roomId = roomCode;
+      this.privateRoom = true;
+      await this.setPrivate(true);
+    }
+
+    this.state.roomId = this.roomId;
+    this.metadata = {
+      mode: modeId,
+      code: roomCode,
+      private: this.privateRoom,
+      phase: this.state.phase,
+    };
+
+    this.physics = await createPhysicsWorld();
+
+    this.onMessage(INPUT_MESSAGE, (client, message) => {
+      this.handleInput(client, message);
+    });
+
+    this.setSimulationInterval(() => {
+      this.update(this.fixedDeltaSeconds);
+    }, this.tickIntervalMs);
+  }
+
+  onJoin(client: Client, options?: unknown): void {
+    const existing = this.state.players.get(client.sessionId);
+    if (existing) {
+      existing.connected = true;
+      this.cancelLonePlayerTimer();
+      this.syncMetadata();
+      if (
+        this.physics.getPlayerSnapshot(client.sessionId) === undefined &&
+        (this.state.phase === MatchPhase.Active ||
+          this.state.phase === MatchPhase.SuddenDeath)
+      ) {
+        this.respawnIntoArena(client.sessionId);
+      }
+      return;
+    }
+
+    // Reject joins when match already ended.
+    if (this.state.phase === MatchPhase.Results) {
+      throw new Error("Match already finished");
+    }
+
+    const joinOptions = parseJoinOptions(options);
+    const stats = CHASSIS_STATS[joinOptions.chassis];
+    const slot = this.allocateSpawnSlot(client.sessionId);
+    const spawn = spawnForSlot(slot, this.state.mode);
+    const sockets = CHASSIS_SOCKET_SLOTS[joinOptions.chassis].map(() =>
+      this.startingWeapon(),
+    );
+    const team = this.assignTeam();
+
+    const player = new PlayerState();
+    player.id = client.sessionId;
+    player.name = joinOptions.name;
+    player.chassis = joinOptions.chassis;
+    player.team = team;
+    player.x = spawn.x;
+    player.y = spawn.y;
+    player.aimAngle = spawn.facingAngle;
+    player.maxHealth = stats.maxHealth;
+    player.health = stats.maxHealth;
+    player.maxShield = 0;
+    player.shield = 0;
+    player.isAlive = true;
+    player.equippedWeapon = this.startingWeapon();
+    player.connected = true;
+    player.fireCooldownSeconds = 0;
+    player.respawnTimerSeconds = 0;
+    player.gunGameLevel = 0;
+
+    player.weaponSockets.clear();
+    for (const socket of CHASSIS_SOCKET_SLOTS[joinOptions.chassis]) {
+      void socket;
+      player.weaponSockets.push(this.startingWeapon());
+    }
+
+    this.state.players.set(client.sessionId, player);
+
+    this.physics.addPlayer({
+      id: client.sessionId,
+      chassis: joinOptions.chassis,
+      team,
+      x: spawn.x,
+      y: spawn.y,
+      facingAngle: spawn.facingAngle,
+    } satisfies PlayerSpawn);
+    this.physics.setPlayerLoadout(client.sessionId, this.startingWeapon(), sockets);
+
+    this.cancelLonePlayerTimer();
+    this.maybeStartFromLobby();
+    this.syncMetadata();
+  }
+
+  async onLeave(client: Client, _code?: number): Promise<void> {
+    const player = this.state.players.get(client.sessionId);
+    if (!player) {
+      return;
+    }
+
+    player.connected = false;
+    this.syncMetadata();
+
+    if (
+      this.state.phase === MatchPhase.Waiting ||
+      this.state.phase === MatchPhase.Warmup ||
+      this.state.phase === MatchPhase.Results
+    ) {
+      // In lobby/warmup remove immediately (no mid-match penalty). In results keep for podium.
+      if (this.state.phase !== MatchPhase.Results) {
+        this.removeLobbyPlayer(client.sessionId);
+        this.cancelWarmupIfNotEnoughPlayers();
+      }
+      this.syncMetadata();
+      return;
+    }
+
+    const participants = this.state.players.size;
+    const reconnectSeconds =
+      participants <= 2
+        ? MATCH_CONFIG.forfeitTimeoutSeconds
+        : MATCH_CONFIG.disconnectGracePeriodSeconds;
+
+    try {
+      await this.allowReconnection(client, reconnectSeconds);
+
+      const reconnected = this.state.players.get(client.sessionId);
+      if (reconnected) {
+        reconnected.connected = true;
+      }
+      this.cancelLonePlayerTimer();
+      this.syncMetadata();
+      if (
+        this.physics.getPlayerSnapshot(client.sessionId) === undefined &&
+        (this.state.phase === MatchPhase.Active ||
+          this.state.phase === MatchPhase.SuddenDeath)
+      ) {
+        this.respawnIntoArena(client.sessionId);
+      }
+    } catch {
+      const dropped = this.state.players.get(client.sessionId);
+      if (dropped) {
+        dropped.connected = false;
+        dropped.isAlive = false;
+        dropped.health = 0;
+        dropped.respawnTimerSeconds = 0;
+        // >2 players lobby: drop collected weapons/power-ups is represented by
+        // leaving no active pickup state in this room-owned slice (physics owns
+        // actual pickup entities). We clear loadout to "drop" weapons logically.
+        this.dropPlayerItems(dropped);
+      }
+
+      this.physics.removePlayer(client.sessionId);
+      this.pendingInputs.delete(client.sessionId);
+
+      if (participants <= 2) {
+        const remaining = this.connectedPlayers();
+        const winner = remaining[0];
+        if (winner) {
+          this.endMatchByPlayer(winner.id);
+        } else {
+          this.state.phase = MatchPhase.Waiting;
+          this.syncMetadata();
+        }
+        return;
+      }
+
+      this.scheduleLoneSideForfeit();
+      this.syncMetadata();
+    }
+  }
+
+  onDispose(): void {
+    this.cancelLonePlayerTimer();
+    this.cancelWarmup();
+    this.pendingInputs.clear();
+    this.spawnSlots.clear();
+    this.physics.dispose();
+  }
+
+  private handleInput(client: Client, message: unknown): void {
+    const player = this.state.players.get(client.sessionId);
+    if (!player || !player.connected) {
+      return;
+    }
+
+    const input = sanitizePlayerInput(message, player.lastProcessedInputSeq);
+    if (!shouldAcceptInput(input.seq, player.lastProcessedInputSeq)) {
+      return;
+    }
+
+    const pending = this.pendingInputs.get(client.sessionId);
+    if (pending && !shouldAcceptInput(input.seq, pending.seq)) {
+      return;
+    }
+
+    this.pendingInputs.set(client.sessionId, input);
+  }
+
+  private update(deltaSeconds: number): void {
+    if (
+      this.state.phase !== MatchPhase.Active &&
+      this.state.phase !== MatchPhase.SuddenDeath
+    ) {
+      this.state.tick = (this.state.tick + 1) >>> 0;
+      return;
+    }
+
+    this.flushInputs();
+
+    for (const [playerId, player] of this.state.players) {
+      if (!player.connected) {
+        continue;
+      }
+      if (!player.isAlive && player.respawnTimerSeconds > 0) {
+        player.respawnTimerSeconds = Math.max(
+          0,
+          player.respawnTimerSeconds - deltaSeconds,
+        );
+        if (player.respawnTimerSeconds === 0) {
+          this.respawnIntoArena(playerId);
+        }
+      }
+    }
+
+    const result = this.physics.tick(deltaSeconds);
+    this.processPhysicsResult(result);
+
+    this.syncPlayersFromPhysics();
+    this.syncProjectiles();
+
+    this.state.tick = (this.state.tick + 1) >>> 0;
+    this.state.elapsedSeconds += deltaSeconds;
+    this.state.timeRemainingSeconds = Math.max(
+      0,
+      this.state.timeRemainingSeconds - deltaSeconds,
+    );
+
+    this.checkMatchEnd();
+  }
+
+  private flushInputs(): void {
+    for (const [playerId, input] of this.pendingInputs) {
+      const player = this.state.players.get(playerId);
+      if (!player || !player.connected || !player.isAlive) {
+        continue;
+      }
+      this.physics.queueInput(playerId, input);
+      player.lastProcessedInputSeq = input.seq;
+    }
+    this.pendingInputs.clear();
+  }
+
+  private processPhysicsResult(result: ReturnType<IPhysicsWorld["tick"]>): void {
+    for (const elimination of result.eliminations) {
+      const victim = this.state.players.get(elimination.victimId);
+      if (victim) {
+        victim.isAlive = false;
+        victim.health = 0;
+        victim.respawnTimerSeconds = MATCH_CONFIG.respawnDelaySeconds;
+      }
+
+      // TDM friendly fire prevention at rules layer: physics may emit damage,
+      // but room/mode must not award score for friendly kills.
+      const killer = this.state.players.get(elimination.killerId);
+      const isFriendlyFire =
+        this.state.mode === GameMode.TDM &&
+        !!killer &&
+        !!victim &&
+        killer.id !== victim.id &&
+        killer.team !== TeamId.None &&
+        killer.team === victim.team;
+
+      if (!isFriendlyFire) {
+        this.mode.recordElimination(
+          this.state,
+          elimination.killerId,
+          elimination.victimId,
+          elimination.assistedBy,
+        );
+      } else {
+        // Still count victim death but no killer reward.
+        this.mode.recordElimination(this.state, elimination.victimId, elimination.victimId, []);
+        // The self-elimination above would wrongly increment victim kills; correct it.
+        if (victim) {
+          victim.kills = Math.max(0, victim.kills - 1);
+          victim.score = Math.max(0, victim.score - 100);
+          victim.killStreak = 0;
+          // restore killer streak unaffected
+        }
+        if (killer) {
+          // ensure killer not rewarded
+        }
+      }
+
+      // Gun Game: sync killer's weapon loadout after progression.
+      if (this.state.mode === GameMode.GunGame && killer && killer.id !== victim?.id && !isFriendlyFire) {
+        this.syncGunGameLoadout(killer);
+      }
+
+      if (
+        this.state.phase === MatchPhase.SuddenDeath &&
+        elimination.killerId !== elimination.victimId &&
+        !isFriendlyFire
+      ) {
+        this.endMatchByPlayer(elimination.killerId);
+        return;
+      }
+    }
+
+    for (const destroyed of result.destroyedDestructibles) {
+      if (destroyed.sourcePlayerId) {
+        this.mode.recordDestructibleScore(this.state, destroyed.sourcePlayerId);
+      }
+    }
+  }
+
+  private syncGunGameLoadout(player: PlayerState): void {
+    const level = Math.min(player.gunGameLevel, GUN_GAME_SEQUENCE.length - 1);
+    const weapon = GUN_GAME_SEQUENCE[level]!;
+    player.equippedWeapon = weapon;
+    const sockets = CHASSIS_SOCKET_SLOTS[player.chassis as ChassisId].map(() => weapon);
+    player.weaponSockets.clear();
+    for (const s of sockets) {
+      player.weaponSockets.push(s);
+    }
+    this.physics.setPlayerLoadout(player.id, weapon, sockets);
+  }
+
+  private syncPlayersFromPhysics(): void {
+    for (const snapshot of this.physics.getPlayerSnapshots()) {
+      const player = this.state.players.get(snapshot.id);
+      if (!player) {
+        continue;
+      }
+      this.applyPlayerSnapshot(player, snapshot);
+    }
+  }
+
+  private applyPlayerSnapshot(player: PlayerState, snapshot: PhysicsPlayerSnapshot): void {
+    player.x = snapshot.position.x;
+    player.y = snapshot.position.y;
+    player.vx = snapshot.velocity.x;
+    player.vy = snapshot.velocity.y;
+    player.aimAngle = snapshot.aimAngle;
+    player.health = snapshot.health;
+    player.shield = snapshot.shield;
+    player.isAlive = snapshot.isAlive;
+    // In Gun Game, mode owns equipped weapon.
+    if (this.state.mode !== GameMode.GunGame) {
+      player.equippedWeapon = snapshot.equippedWeapon;
+    }
+
+    const sockets = snapshot.weaponSockets;
+    let socketsChanged = player.weaponSockets.length !== sockets.length;
+    if (!socketsChanged) {
+      for (let index = 0; index < sockets.length; index += 1) {
+        if (player.weaponSockets[index] !== sockets[index]) {
+          socketsChanged = true;
+          break;
+        }
+      }
+    }
+    if (socketsChanged && this.state.mode !== GameMode.GunGame) {
+      player.weaponSockets.clear();
+      for (const weapon of sockets) {
+        player.weaponSockets.push(weapon);
+      }
+    }
+  }
+
+  private syncProjectiles(): void {
+    const snapshots = this.readProjectileSnapshots();
+    const seen = new Set<string>();
+    for (const snapshot of snapshots) {
+      seen.add(snapshot.id);
+      let projectile = this.state.projectiles.get(snapshot.id);
+      if (!projectile) {
+        projectile = new ProjectileState();
+        this.state.projectiles.set(snapshot.id, projectile);
+      }
+      projectile.ownerId = snapshot.ownerId;
+      projectile.weapon = snapshot.weapon;
+      projectile.kind = snapshot.kind;
+      projectile.x = snapshot.x;
+      projectile.y = snapshot.y;
+      projectile.vx = snapshot.vx;
+      projectile.vy = snapshot.vy;
+      projectile.radius = snapshot.radius;
+      projectile.damage = snapshot.damage;
+      projectile.explosive = snapshot.explosive;
+      projectile.explosionRadius = snapshot.explosionRadius;
+      projectile.explosionDamage = snapshot.explosionDamage;
+      projectile.bouncesRemaining = snapshot.bouncesRemaining;
+      projectile.pierceDestructibles = snapshot.pierceDestructibles;
+      projectile.lifetimeRemainingSeconds = snapshot.lifetimeRemainingSeconds;
+    }
+    for (const id of Array.from(this.state.projectiles.keys())) {
+      if (!seen.has(id)) {
+        this.state.projectiles.delete(id);
+      }
+    }
+  }
+
+  private readProjectileSnapshots(): readonly ProjectileSnapshot[] {
+    const provider = this.physics as Partial<ProjectileSnapshotProvider>;
+    if (typeof provider.getProjectileSnapshots === "function") {
+      return provider.getProjectileSnapshots();
+    }
+    const records = (this.physics as unknown as ProjectileRecordProvider).projectiles;
+    if (!records) {
+      return [];
+    }
+    const snapshots: ProjectileSnapshot[] = [];
+    for (const record of records.values()) {
+      snapshots.push({
+        id: record.id,
+        ownerId: record.ownerId,
+        weapon: record.weapon,
+        kind: record.kind,
+        x: record.x,
+        y: record.y,
+        vx: record.vx,
+        vy: record.vy,
+        radius: record.radius,
+        damage: record.damage,
+        explosive: record.explosive,
+        explosionRadius: record.explosionRadius,
+        explosionDamage: record.explosionDamage,
+        bouncesRemaining: record.bouncesRemaining,
+        pierceDestructibles: record.pierceDestructibles,
+        lifetimeRemainingSeconds:
+          record.lifetimeRemainingSeconds ?? record.lifetimeSeconds ?? 0,
+      });
+    }
+    return snapshots;
+  }
+
+  private maybeStartFromLobby(): void {
+    if (this.state.phase !== MatchPhase.Waiting) {
+      return;
+    }
+    const rules = MODE_RULES[this.state.mode as GameMode];
+    if (this.state.players.size >= rules.minPlayers) {
+      // Warm-up phase before match starts (private rooms give host a moment; quick match too).
+      this.beginWarmup();
+    }
+  }
+
+  private beginWarmup(): void {
+    if (this.state.phase !== MatchPhase.Waiting) {
+      return;
+    }
+    this.state.phase = MatchPhase.Warmup;
+    this.syncMetadata();
+    this.broadcast("lobby-warmup", { seconds: 3 });
+    this.cancelWarmup();
+    this.warmupTimer = this.clock.setTimeout(() => {
+      this.warmupTimer = null;
+      if (this.state.phase === MatchPhase.Warmup) {
+        this.startMatch();
+      }
+    }, 3000);
+  }
+
+  private cancelWarmup(): void {
+    if (this.warmupTimer) {
+      this.warmupTimer.clear();
+      this.warmupTimer = null;
+    }
+  }
+
+  private cancelWarmupIfNotEnoughPlayers(): void {
+    const rules = MODE_RULES[this.state.mode as GameMode];
+    if (this.state.phase === MatchPhase.Warmup && this.state.players.size < rules.minPlayers) {
+      this.cancelWarmup();
+      this.state.phase = MatchPhase.Waiting;
+      this.syncMetadata();
+    }
+  }
+
+  private startMatch(): void {
+    this.state.phase = MatchPhase.Active;
+    this.state.elapsedSeconds = 0;
+    this.state.winnerId = "";
+    this.state.winnerTeam = TeamId.None;
+    this.state.suddenDeath = false;
+    this.mode.configure(this.state);
+
+    for (const [playerId, player] of this.state.players) {
+      if (!player.connected) {
+        continue;
+      }
+      // reset per-match stats on (re)start
+      player.kills = 0;
+      player.deaths = 0;
+      player.assists = 0;
+      player.score = 0;
+      player.killStreak = 0;
+      player.lastScoreTick = 0;
+      player.gunGameLevel = 0;
+      this.respawnIntoArena(playerId);
+    }
+
+    this.broadcast("match-started", {
+      mode: this.state.mode,
+      timeRemainingSeconds: this.state.timeRemainingSeconds,
+      killLimit: this.state.killLimit,
+    });
+    this.syncMetadata();
+  }
+
+  private checkMatchEnd(): void {
+    if (this.state.phase === MatchPhase.Results) {
+      return;
+    }
+
+    if (this.state.timeRemainingSeconds <= 0) {
+      if (this.state.phase === MatchPhase.SuddenDeath) {
+        this.resolveByRankingOrSuddenDeath(true);
+        return;
+      }
+      this.resolveByRankingOrSuddenDeath(false);
+      return;
+    }
+
+    if (this.state.phase === MatchPhase.Active && this.mode.reachedLimit(this.state)) {
+      this.resolveByRankingOrSuddenDeath(false);
+    }
+  }
+
+  private resolveByRankingOrSuddenDeath(timerExpiredInSuddenDeath: boolean): void {
+    const resolution = this.mode.resolveWinner(this.state);
+    if (resolution.kind === "winner") {
+      this.endMatchByResolution(resolution.winnerId ?? "", resolution.winnerTeam ?? TeamId.None);
+      return;
+    }
+    if (resolution.kind === "tie") {
+      if (timerExpiredInSuddenDeath || this.state.phase === MatchPhase.SuddenDeath) {
+        // After sudden death timer expires, pick top-ranked (deterministic tie broken by timestamp already in mode).
+        const ranked = this.mode.rankPlayers(this.state);
+        const top = ranked[0];
+        if (top) {
+          this.endMatchByResolution(top.id, top.team as TeamId);
+        } else {
+          this.endMatchByResolution("", TeamId.None);
+        }
+        return;
+      }
+      this.enterSuddenDeath();
+      return;
+    }
+    // no players
+    this.endMatchByResolution("", TeamId.None);
+  }
+
+  private enterSuddenDeath(): void {
+    this.state.phase = MatchPhase.SuddenDeath;
+    this.state.suddenDeath = true;
+    this.state.timeRemainingSeconds = MODE_RULES[this.state.mode as GameMode].suddenDeathSeconds;
+    this.syncMetadata();
+    this.broadcast("sudden-death", {
+      timeRemainingSeconds: this.state.timeRemainingSeconds,
+    });
+  }
+
+  private endMatchByPlayer(winnerId: string): void {
+    const player = this.state.players.get(winnerId);
+    const winnerTeam = (player?.team as TeamId) ?? TeamId.None;
+    this.endMatchByResolution(winnerId, isTeamMode(this.state.mode as GameMode) ? winnerTeam : TeamId.None);
+  }
+
+  private endMatchByResolution(winnerId: string, winnerTeam: TeamId): void {
+    if (this.state.phase === MatchPhase.Results) {
+      return;
+    }
+    this.state.phase = MatchPhase.Results;
+    this.state.suddenDeath = false;
+    this.state.winnerId = winnerId;
+    this.state.winnerTeam = isTeamMode(this.state.mode as GameMode) ? winnerTeam : TeamId.None;
+    this.cancelLonePlayerTimer();
+    this.cancelWarmup();
+    this.pendingInputs.clear();
+    this.syncMetadata();
+
+    const winner = this.state.players.get(winnerId);
+    const podium = this.mode.rankPlayers(this.state).slice(0, 8).map((p) => ({
+      id: p.id,
+      name: p.name,
+      team: p.team,
+      kills: p.kills,
+      deaths: p.deaths,
+      assists: p.assists,
+      score: p.score,
+    }));
+
+    this.broadcast("match-ended", {
+      winnerId,
+      winnerName: winner?.name ?? "",
+      winnerTeam: this.state.winnerTeam,
+      score: winner?.score ?? 0,
+      podium,
+    });
+  }
+
+  private respawnIntoArena(playerId: string): void {
+    const player = this.state.players.get(playerId);
+    if (!player) {
+      return;
+    }
+    const chassis = player.chassis as ChassisId;
+    const stats = CHASSIS_STATS[chassis];
+    const slot = this.spawnSlots.get(playerId) ?? this.allocateSpawnSlot(playerId);
+    const spawn = spawnForSlot(slot, this.state.mode);
+    const startingWeapon = this.startingWeaponForPlayer(player);
+    const sockets = CHASSIS_SOCKET_SLOTS[chassis].map(() => startingWeapon);
+
+    this.physics.removePlayer(playerId);
+    this.physics.addPlayer({
+      id: playerId,
+      chassis,
+      team: player.team as TeamId,
+      x: spawn.x,
+      y: spawn.y,
+      facingAngle: spawn.facingAngle,
+    } satisfies PlayerSpawn);
+    this.physics.setPlayerLoadout(playerId, startingWeapon, sockets);
+
+    player.x = spawn.x;
+    player.y = spawn.y;
+    player.vx = 0;
+    player.vy = 0;
+    player.aimAngle = spawn.facingAngle;
+    player.maxHealth = stats.maxHealth;
+    player.health = stats.maxHealth;
+    player.shield = 0;
+    player.isAlive = true;
+    player.connected = true;
+    player.equippedWeapon = startingWeapon;
+    player.fireCooldownSeconds = 0;
+    player.respawnTimerSeconds = 0;
+    // Gun Game keeps level across deaths (per-mode rule); streak resets.
+    if (this.state.mode !== GameMode.GunGame) {
+      player.gunGameLevel = 0;
+    }
+    player.killStreak = 0;
+    player.weaponSockets.clear();
+    for (const socket of CHASSIS_SOCKET_SLOTS[chassis]) {
+      void socket;
+      player.weaponSockets.push(startingWeapon);
+    }
+  }
+
+  private startingWeapon(): WeaponId {
+    return STARTING_WEAPON_ID;
+  }
+
+  private startingWeaponForPlayer(player: PlayerState): WeaponId {
+    if (this.state.mode === GameMode.GunGame) {
+      const level = Math.min(player.gunGameLevel, GUN_GAME_SEQUENCE.length - 1);
+      return GUN_GAME_SEQUENCE[level]!;
+    }
+    return STARTING_WEAPON_ID;
+  }
+
+  private dropPlayerItems(player: PlayerState): void {
+    // Room-level logical drop: clear non-pistol sockets so disconnected player's
+    // collected weapons are not retained. Actual pickup entity spawning is owned
+    // by physics/destructible systems; this keeps room state consistent.
+    const starting = STARTING_WEAPON_ID;
+    player.equippedWeapon = starting;
+    player.weaponSockets.clear();
+    player.weaponSockets.push(starting);
+    player.activePowerUps?.clear?.();
+  }
+
+  private scheduleLoneSideForfeit(): void {
+    if (this.lonePlayerTimer) {
+      return;
+    }
+    if (this.state.phase !== MatchPhase.Active && this.state.phase !== MatchPhase.SuddenDeath) {
+      return;
+    }
+    if (!this.isOnlyOneSideRemaining()) {
+      return;
+    }
+    this.lonePlayerTimer = this.clock.setTimeout(() => {
+      this.lonePlayerTimer = null;
+      if (this.state.phase === MatchPhase.Results) {
+        return;
+      }
+      if (!this.isOnlyOneSideRemaining()) {
+        return;
+      }
+      const winner = this.resolveRemainingSideWinner();
+      if (winner) {
+        this.endMatchByResolution(winner.id, isTeamMode(this.state.mode as GameMode) ? (winner.team as TeamId) : TeamId.None);
+      }
+    }, MATCH_CONFIG.lastPlayerStandingTimeoutSeconds * 1000);
+  }
+
+  private cancelLonePlayerTimer(): void {
+    if (this.lonePlayerTimer) {
+      this.lonePlayerTimer.clear();
+      this.lonePlayerTimer = null;
+    }
+  }
+
+  private connectedPlayers(): readonly PlayerState[] {
+    return Array.from(this.state.players.values()).filter((player) => player.connected);
+  }
+
+  private isOnlyOneSideRemaining(): boolean {
+    const connected = this.connectedPlayers();
+    if (connected.length === 0) {
+      return false;
+    }
+    if (!isTeamMode(this.state.mode as GameMode)) {
+      return connected.length === 1;
+    }
+    const teams = new Set<number>();
+    for (const p of connected) {
+      if (p.team !== TeamId.None) {
+        teams.add(p.team);
+      }
+    }
+    return teams.size === 1;
+  }
+
+  private resolveRemainingSideWinner(): PlayerState | undefined {
+    const connected = this.connectedPlayers();
+    if (connected.length === 0) return undefined;
+    if (!isTeamMode(this.state.mode as GameMode)) {
+      return connected[0];
+    }
+    const team = connected[0]!.team as TeamId;
+    // pick top scorer on remaining team
+    const ranked = this.mode.rankPlayers(this.state).filter((p) => p.team === team);
+    return ranked[0] ?? connected[0];
+  }
+
+  private removeLobbyPlayer(playerId: string): void {
+    this.state.players.delete(playerId);
+    this.spawnSlots.delete(playerId);
+    this.pendingInputs.delete(playerId);
+    this.physics.removePlayer(playerId);
+  }
+
+  private allocateSpawnSlot(playerId: string): number {
+    const total = spawnSlotCount(this.state.mode as GameMode);
+    const used = new Set(this.spawnSlots.values());
+    for (let offset = 0; offset < total; offset += 1) {
+      const slot = (this.nextSpawnSlot + offset) % total;
+      if (!used.has(slot)) {
+        this.spawnSlots.set(playerId, slot);
+        this.nextSpawnSlot = (slot + 1) % total;
+        return slot;
+      }
+    }
+    const fallback = this.nextSpawnSlot % total;
+    this.spawnSlots.set(playerId, fallback);
+    this.nextSpawnSlot = (fallback + 1) % total;
+    return fallback;
+  }
+
+  private assignTeam(): TeamId {
+    if (!isTeamMode(this.state.mode as GameMode)) {
+      return TeamId.None;
+    }
+    // Balance teams by current counts.
+    const counts = new Map<number, number>();
+    for (const t of TDM_TEAMS) counts.set(t, 0);
+    for (const p of this.state.players.values()) {
+      if (p.team === TeamId.Blue || p.team === TeamId.Red) {
+        counts.set(p.team, (counts.get(p.team) ?? 0) + 1);
+      }
+    }
+    let chosen: TeamId = TDM_TEAMS[0];
+    let min = Number.MAX_SAFE_INTEGER;
+    for (const t of TDM_TEAMS) {
+      const c = counts.get(t) ?? 0;
+      if (c < min) {
+        min = c;
+        chosen = t;
+      }
+    }
+    // stable alternation on equal
+    if ((counts.get(TDM_TEAMS[0]) ?? 0) === (counts.get(TDM_TEAMS[1]) ?? 0)) {
+      chosen = TDM_TEAMS[this.nextTeamIndex % TDM_TEAMS.length]!;
+      this.nextTeamIndex += 1;
+    }
+    return chosen;
+  }
+
+  private syncMetadata(): void {
+    this.metadata = {
+      ...(this.metadata as Record<string, unknown> | undefined),
+      mode: this.state.mode,
+      phase: this.state.phase,
+      private: this.privateRoom,
+      players: this.state.players.size,
+    };
+  }
+}
+
+function spawnForSlot(slot: number, mode: GameMode): SpawnPoint {
+  const count = Math.max(1, spawnSlotCount(mode));
+  const angle = -Math.PI / 2 + (2 * Math.PI * slot) / count;
+  const x = Math.cos(angle) * ARENA.spawnRadius;
+  const y = Math.sin(angle) * ARENA.spawnRadius;
+  return {
+    x,
+    y,
+    facingAngle: Math.atan2(-y, -x),
+  };
+}
+
+function parseJoinOptions(raw: unknown): JoinOptions {
+  const options =
+    typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+  const name =
+    typeof options["name"] === "string"
+      ? options["name"].replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 24)
+      : "";
+  const chassisValue = options["chassis"];
+  const chassis =
+    typeof chassisValue === "number" && ALL_CHASSIS_IDS.includes(chassisValue as ChassisId)
+      ? (chassisValue as ChassisId)
+      : (ALL_CHASSIS_IDS[0] as ChassisId);
+  const requestedMode = parseRequestedMode(options);
+  return {
+    name: name.length > 0 ? name : "Orbiter",
+    chassis,
+    requestedMode,
+    isPrivate: options["private"] === true,
+  };
+}
+
+function parseRequestedMode(raw: unknown): GameMode | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const v = (raw as Record<string, unknown>)["mode"];
+  if (typeof v === "number" && (ALL_GAME_MODES as readonly number[]).includes(v)) {
+    return v as GameMode;
+  }
+  if (typeof v === "string") {
+    const lower = v.toLowerCase();
+    if (lower === "ffa") return GameMode.FFA;
+    if (lower === "tdm") return GameMode.TDM;
+    if (lower === "gungame" || lower === "gun_game" || lower === "gun-game") return GameMode.GunGame;
+  }
+  return null;
+}
+
+function readRoomCode(raw: unknown): string | null {
+  if (typeof raw !== "object" || raw === null) {
+    return null;
+  }
+  const code = (raw as Record<string, unknown>)["code"];
+  if (typeof code !== "string") {
+    return null;
+  }
+  const normalized = code.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16);
+  return normalized.length > 0 ? normalized : null;
+}

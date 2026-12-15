@@ -1,7 +1,7 @@
-import type { GameMode, GameState, PlayerState } from "shared";
+﻿import type { GameMode, GameState, PlayerState, TeamId } from "shared";
 
 export type WinnerResolution =
-  | { readonly kind: "winner"; readonly winnerId: string }
+  | { readonly kind: "winner"; readonly winnerId: string; readonly winnerTeam?: TeamId }
   | { readonly kind: "tie" }
   | { readonly kind: "none" };
 
@@ -25,10 +25,10 @@ export interface IGameMode {
 
   recordDestructibleScore(state: GameState, sourcePlayerId: string): void;
 
-  /** True when any player has reached the configured kill/score limit. */
+  /** True when any player/team has reached the configured kill/score limit. */
   reachedLimit(state: GameState): boolean;
 
-  /** Ranking order: score, kills, deaths, assists, then earliest score action. */
+  /** Ranking order: mode-specific (score/K/D/A/lastScoreTick). */
   rankPlayers(state: GameState): readonly PlayerState[];
 
   resolveWinner(state: GameState): WinnerResolution;

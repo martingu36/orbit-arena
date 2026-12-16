@@ -181,6 +181,16 @@ Payload: `{ seq:uint32, moveX:-1..1, moveY:-1..1, aimAngle:radians, isFiring:boo
 
 Rules: sanitize untrusted payloads; clamp/normalize diagonal movement; wrap aim to `[0,2π)`; booleans must be `true`; ignore stale seq via 32-bit wrap-safe comparison (`shouldAcceptInput`). Clients send inputs only.
 
+## QA Test Hooks (Phase 3)
+
+Gated by `ORBIT_QA_TEST_HOOKS=1`; absent in production.
+
+- Room join option: `testTimeRemainingSeconds` clamps initial active timer to `1..600` seconds.
+- Client-to-server message: `qa-grant` with payload `{ targetId?: string; weapon?: WeaponId; powerUp?: PowerUpId; damage?: number }`.
+  - `weapon` updates the target's equipped weapon and all sockets.
+  - `powerUp` applies a physics-authoritative power-up effect.
+  - `damage` applies direct authoritative damage (capped at 200).
+
 ## `IPhysicsWorld` Boundary
 
 `/server/physics` owns simulation; game modes own scoring/respawn/win logic.
@@ -205,3 +215,4 @@ Events from `tick()`: `damageEvents`, `eliminations`, `destroyedDestructibles` (
 | :--- | :--- |
 | Phase 1 | Initial Vertical Slice contracts. |
 | Phase 2 prep | Expanded to full spec: all 3 chassis traits, all 8 weapons (incl. heat), all 4 power-ups, arena/destructible/pickup/drop constants, FFA/TDM/GunGame rules + scoring + edge-case timers, additive schema fields for HUD/teams/power-ups/kill feed/pickups, physics interface pickup/drop events. |
+| Phase 3 integration | Added gated QA hooks (`testTimeRemainingSeconds`, `qa-grant`) and authoritative arena-content/HUD snapshot synchronization; no production input or Colyseus schema changes. |

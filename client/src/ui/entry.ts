@@ -1,4 +1,4 @@
-﻿import {
+import {
   ALL_CHASSIS_IDS,
   ALL_GAME_MODES,
   CHASSIS_SOCKET_SLOTS,
@@ -357,8 +357,8 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
 
   function renderLobby(snapshot: SessionSnapshot): void {
     const state = snapshot.state;
-    const roomCode = snapshot.requestedRoomCode || snapshot.roomName.replace(/^quick_/, "").replace(/^[a-z-]+_/, "").toUpperCase();
-    roomCodeValue.textContent = roomCode || snapshot.roomId || "—";
+    const roomCode = snapshot.requestedRoomCode || snapshot.roomId || "—";
+    roomCodeValue.textContent = roomCode;
     const mode = (state?.mode ?? snapshot.mode) as GameMode;
     const rules = MODE_RULES[mode];
     lobbyTitle.textContent = rules.displayName + " Lobby";

@@ -1,4 +1,4 @@
-import { GameMode, MATCH_CONFIG, type ChassisId, type GameState } from "shared";
+import { GameMode, type ChassisId, type GameState } from "shared";
 import { GameClient, type GameRoom } from "../network";
 
 export type SessionStatus = "idle" | "connecting" | "connected" | "error";
@@ -11,7 +11,6 @@ export interface SessionSnapshot {
   sessionId: string;
   roomId: string;
   endpoint: string;
-  roomName: string;
   mode: GameMode;
   requestedRoomCode: string;
 }
@@ -38,35 +37,15 @@ function resolveEndpoint(): string {
   return import.meta.env.VITE_SERVER_URL || DEFAULT_SERVER_URL;
 }
 
-function modeRoomName(mode: GameMode): string {
-  switch (mode) {
-    case GameMode.TDM:
-      return "tdm";
-    case GameMode.GunGame:
-      return "gun-game";
-    default:
-      return "ffa";
-  }
-}
-
 function normalizeRoomCode(value: string): string {
-  return value.trim().toUpperCase().replace(/[^A-Z0-9-]/g, "").slice(0, 12);
+  return value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10);
 }
 
 export function createRoomCode(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let out = "";
-  for (let i = 0; i < 5; i += 1) out += chars[Math.floor(Math.random() * chars.length)];
+  for (let i = 0; i < 5; i += 1) out += chars[Math.floor(Math.random() * chars.length)] ?? "A";
   return out;
-}
-
-function resolveRoomName(options: JoinOptions): string {
-  const base = modeRoomName(options.mode);
-  if (options.intent === "quick") {
-    return `${MATCH_CONFIG.quickMatchRoomPrefix}${base}`;
-  }
-  const code = normalizeRoomCode(options.roomCode ?? "");
-  return code ? `${base}_${code.toLowerCase()}` : `${base}_${createRoomCode().toLowerCase()}`;
 }
 
 function describeError(error: unknown): string {
@@ -89,7 +68,6 @@ class GameSession {
   private intentionalLeave = false;
   private readonly listeners = new Set<SessionListener>();
   private cleanupHandlers: Array<() => void> = [];
-  private activeRoomName = "ffa";
   private activeMode: GameMode = GameMode.FFA;
   private requestedRoomCode = "";
 
@@ -103,7 +81,6 @@ class GameSession {
       sessionId: this.sessionId,
       roomId: room?.roomId ?? "",
       endpoint: resolveEndpoint(),
-      roomName: this.activeRoomName,
       mode: this.activeMode,
       requestedRoomCode: this.requestedRoomCode,
     };
@@ -125,7 +102,6 @@ class GameSession {
     this.state = null;
     this.activeMode = options.mode;
     this.requestedRoomCode = normalizeRoomCode(options.roomCode ?? "");
-    this.activeRoomName = resolveRoomName(options);
     this.notify();
 
     const client = new GameClient(resolveEndpoint());
@@ -133,12 +109,26 @@ class GameSession {
     this.intentionalLeave = false;
 
     try {
-      await client.connect({
-        name: options.name,
-        chassis: options.chassis,
-        roomName: this.activeRoomName,
-        mode: options.mode,
-      });
+      if (options.intent === "join") {
+        await client.joinPrivateRoom(this.requestedRoomCode, {
+          name: options.name,
+          chassis: options.chassis,
+          mode: options.mode,
+        });
+      } else if (options.intent === "create") {
+        await client.createPrivateRoom({
+          name: options.name,
+          chassis: options.chassis,
+          mode: options.mode,
+        });
+        this.requestedRoomCode = client.roomId;
+      } else {
+        await client.joinQuickMatch({
+          name: options.name,
+          chassis: options.chassis,
+          mode: options.mode,
+        });
+      }
 
       this.sessionId = client.sessionId;
       this.status = "connected";

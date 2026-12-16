@@ -117,6 +117,8 @@ interface DestructibleRecord {
   health: number;
   readonly maxHealth: number;
   isAlive: boolean;
+  dropKind: PickupKind;
+  dropId: number;
   body: RAPIER.RigidBody | null;
   collider: RAPIER.Collider | null;
 }
@@ -148,6 +150,45 @@ export interface ProjectileSnapshot {
   readonly bouncesRemaining: number;
   readonly pierceDestructibles: boolean;
   readonly lifetimeRemainingSeconds: number;
+}
+
+export interface DestructibleSnapshot {
+  readonly id: string;
+  readonly kind: DestructibleKind;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly health: number;
+  readonly maxHealth: number;
+  readonly isAlive: boolean;
+  readonly dropKind: PickupKind;
+  readonly dropId: number;
+}
+
+export interface PickupSnapshot {
+  readonly id: string;
+  readonly kind: PickupKind;
+  readonly itemId: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+  readonly lifetimeRemainingSeconds: number;
+}
+
+export interface PlayerEffectSnapshot {
+  readonly powerUp: PowerUpId;
+  readonly remainingSeconds: number;
+  readonly value: number;
+}
+
+export interface PlayerHudSnapshot {
+  readonly id: string;
+  readonly activeSocketIndex: number;
+  readonly fireCooldownSeconds: number;
+  readonly skillCooldownSeconds: number;
+  readonly weaponHeat: number;
+  readonly overheated: boolean;
+  readonly activePowerUps: readonly PlayerEffectSnapshot[];
 }
 
 let rapierReady: Promise<void> | null = null;
@@ -481,6 +522,93 @@ export class PhysicsWorld implements IPhysicsWorld {
     }));
   }
 
+  getDestructibleSnapshots(): readonly DestructibleSnapshot[] {
+    return Array.from(this.destructibles.values(), (d) => ({
+      id: d.id,
+      kind: d.kind,
+      x: d.x,
+      y: d.y,
+      radius: d.radius,
+      health: d.health,
+      maxHealth: d.maxHealth,
+      isAlive: d.isAlive,
+      dropKind: d.dropKind,
+      dropId: d.dropId,
+    }));
+  }
+
+  getPickupSnapshots(): readonly PickupSnapshot[] {
+    return Array.from(this.pickups.values(), (p) => ({
+      id: p.id,
+      kind: p.kind,
+      itemId: p.itemId,
+      x: p.x,
+      y: p.y,
+      radius: p.radius,
+      lifetimeRemainingSeconds: p.lifetimeSeconds,
+    }));
+  }
+
+  getPlayerHudSnapshots(): readonly PlayerHudSnapshot[] {
+    return Array.from(this.players.values(), (player) => ({
+      id: player.id,
+      activeSocketIndex: player.activeSocketIndex,
+      fireCooldownSeconds: player.fireCooldownSeconds,
+      skillCooldownSeconds: player.skillCooldownSeconds,
+      weaponHeat: player.weaponHeat,
+      overheated: player.overheated,
+      activePowerUps: Array.from(player.effects.values(), (effect) => ({
+        powerUp: effect.powerUp,
+        remainingSeconds: effect.remainingSeconds,
+        value: effect.powerUp === PowerUpId.MagneticShield ? player.shield : effect.value,
+      })),
+    }));
+  }
+
+  grantWeapon(playerId: string, weapon: WeaponId): void {
+    const player = this.players.get(playerId);
+    if (!player) return;
+    const sockets = CHASSIS_SOCKET_SLOTS[player.chassis].map(() => weapon);
+    this.setPlayerLoadout(playerId, weapon, sockets);
+  }
+
+  grantPowerUp(playerId: string, powerUp: PowerUpId): void {
+    const player = this.players.get(playerId);
+    if (!player) return;
+    this.applyPickup(player, {
+      id: `qa-powerup-${powerUp}`,
+      kind: PickupKind.PowerUp,
+      itemId: powerUp,
+      x: player.body.translation().x,
+      y: player.body.translation().y,
+      radius: 0,
+      lifetimeSeconds: 0,
+    });
+  }
+
+  dropPlayerItems(playerId: string): number {
+    const player = this.players.get(playerId);
+    if (!player) return 0;
+    const position = player.body.translation();
+    let dropped = 0;
+    for (const weapon of player.weaponSockets) {
+      if (weapon === STARTING_WEAPON_ID) continue;
+      this.spawnPickup(PickupKind.Weapon, weapon, position.x + dropped * 12, position.y);
+      dropped += 1;
+    }
+    for (const effect of player.effects.values()) {
+      this.spawnPickup(PickupKind.PowerUp, effect.powerUp, position.x, position.y + dropped * 12);
+      dropped += 1;
+    }
+    return dropped;
+  }
+
+  qaDamage(playerId: string, amount: number): void {
+    const player = this.players.get(playerId);
+    if (!player || amount <= 0) return;
+    this.dealDamage(player, amount, null, player.equippedWeapon);
+  }
+
   dispose(): void {
     this.world.free();
     this.players.clear();
@@ -572,6 +700,8 @@ export class PhysicsWorld implements IPhysicsWorld {
       health: stats.maxHealth,
       maxHealth: stats.maxHealth,
       isAlive: true,
+      dropKind: PickupKind.None,
+      dropId: 0,
       body,
       collider,
     });
@@ -1132,13 +1262,15 @@ export class PhysicsWorld implements IPhysicsWorld {
     }
 
     const drop = this.rollDrop(target.kind);
+    target.dropKind = drop?.kind ?? PickupKind.None;
+    target.dropId = drop?.itemId ?? 0;
     const destroyedEvent: DestructibleDestroyedEvent = {
       destructibleId: target.id,
       kind: target.kind,
       sourcePlayerId,
       x: target.x,
       y: target.y,
-      dropKind: drop?.kind ?? PickupKind.None,
+      dropKind: target.dropKind,
     };
     if (drop?.kind === PickupKind.Weapon) {
       (destroyedEvent as { dropWeapon?: WeaponId }).dropWeapon = drop.itemId as WeaponId;
@@ -1316,6 +1448,18 @@ export class PhysicsWorld implements IPhysicsWorld {
     if (!target.isAlive || rawAmount <= 0) {
       return null;
     }
+    if (sourcePlayerId) {
+      const source = this.players.get(sourcePlayerId);
+      if (
+        source &&
+        source.team !== 0 &&
+        target.team !== 0 &&
+        source.team === target.team &&
+        source.id !== target.id
+      ) {
+        return null;
+      }
+    }
 
     let remaining = rawAmount;
 
@@ -1361,7 +1505,6 @@ export class PhysicsWorld implements IPhysicsWorld {
     // Apply Heavy ram bonus when a heavy collides with enough relative speed.
     // We use rapier contact pairs via narrow phase.
     const processed = new Set<string>();
-    this.world.contactPairsWith(this.players.values().next().value?.collider ?? (null as never), () => {});
     // Easier deterministic approach: pairwise proximity + relative speed check using rapier contacts
     const list = Array.from(this.players.values()).filter((p) => p.isAlive);
     for (let i = 0; i < list.length; i += 1) {

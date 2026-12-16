@@ -9,17 +9,18 @@ import {
 } from "shared";
 import {
   DEFAULT_PLAYER_NAME,
-  DEFAULT_ROOM_NAME,
   DEFAULT_SERVER_URL,
-  QUICK_MATCH_ROOM_NAME,
 } from "./constants";
 
 export interface GameClientOptions {
   name?: string;
   chassis?: ChassisId;
-  roomName?: string;
+  /** Quick match mode. When set (and no roomCode/createPrivate), joins quick match room. */
   mode?: GameMode;
+  /** Existing private room code/id to join. */
   roomCode?: string;
+  /** Create a new private room for mode. */
+  createPrivate?: boolean;
 }
 
 type StateListener = (state: GameState) => void;
@@ -48,6 +49,18 @@ const SERVER_BROADCASTS = [
 ];
 
 const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,10}$/;
+
+function quickMatchRoomName(mode: GameMode): string {
+  switch (mode) {
+    case GameMode.TDM:
+      return "quick_tdm";
+    case GameMode.GunGame:
+      return "quick_gungame";
+    case GameMode.FFA:
+    default:
+      return "quick_ffa";
+  }
+}
 
 export class GameClient {
   private readonly client: Client;
@@ -89,20 +102,20 @@ export class GameClient {
   async joinQuickMatch(options: GameClientOptions = {}): Promise<void> {
     await this.connect({
       ...options,
-      roomName: QUICK_MATCH_ROOM_NAME,
       mode: options.mode ?? GameMode.FFA,
+      roomCode: undefined,
+      createPrivate: false,
     });
   }
 
   async createPrivateRoom(options: GameClientOptions = {}): Promise<string> {
-    const code = this.normalizeRoomCode(options.roomCode) ?? this.generateRoomCode();
     await this.connect({
       ...options,
-      roomName: code,
       mode: options.mode ?? GameMode.FFA,
-      roomCode: code,
+      createPrivate: true,
+      roomCode: undefined,
     });
-    return code;
+    return this.roomId;
   }
 
   async joinPrivateRoom(
@@ -116,8 +129,8 @@ export class GameClient {
 
     await this.connect({
       ...options,
-      roomName: code,
       roomCode: code,
+      createPrivate: false,
     });
   }
 
@@ -126,32 +139,33 @@ export class GameClient {
   }
 
   private async joinRoom(options: GameClientOptions): Promise<GameRoom> {
+    const mode = options.mode ?? GameMode.FFA;
     const payload = {
       name: options.name ?? DEFAULT_PLAYER_NAME,
       chassis: options.chassis ?? DEFAULT_CHASSIS_ID,
-      mode: options.mode ?? GameMode.FFA,
+      mode,
     };
-    const roomName = options.roomName ?? DEFAULT_ROOM_NAME;
     const roomCode = this.normalizeRoomCode(options.roomCode);
 
     if (roomCode) {
-      return (await this.client.joinOrCreate<GameState>(
+      return (await this.client.joinById<GameState>(
         roomCode,
         payload,
         GameState,
       )) as unknown as GameRoom;
     }
 
-    if (roomName === QUICK_MATCH_ROOM_NAME) {
-      return (await this.client.joinOrCreate<GameState>(
-        QUICK_MATCH_ROOM_NAME,
-        payload,
+    if (options.createPrivate) {
+      return (await this.client.create<GameState>(
+        "arena",
+        { ...payload, code: this.generateRoomCode(), private: true },
         GameState,
       )) as unknown as GameRoom;
     }
 
+    const quickRoom = quickMatchRoomName(mode);
     return (await this.client.joinOrCreate<GameState>(
-      roomName,
+      quickRoom,
       payload,
       GameState,
     )) as unknown as GameRoom;

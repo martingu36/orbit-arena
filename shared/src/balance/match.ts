@@ -96,7 +96,8 @@ export interface MatchConfig {
   readonly respawnDelaySeconds: number;
   readonly interpolationDelayMs: number;
   readonly inputHistorySize: number;
-  readonly maxInputsPerTick: number;
+  /** Max queued inputs per player before the oldest are dropped (≈ backlog × tick of extra latency). */
+  readonly maxInputBacklog: number;
   readonly quickMatchRoomPrefix: string;
   readonly maxKillFeedEntries: number;
   readonly killFeedLifetimeSeconds: number;
@@ -115,7 +116,7 @@ export const MATCH_CONFIG: MatchConfig = {
   respawnDelaySeconds: 3,
   interpolationDelayMs: 100,
   inputHistorySize: 32,
-  maxInputsPerTick: 4,
+  maxInputBacklog: 4,
   quickMatchRoomPrefix: "quick_",
   maxKillFeedEntries: 6,
   killFeedLifetimeSeconds: 3,

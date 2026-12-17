@@ -74,7 +74,8 @@ export class ArenaRoom extends Room<{ state: GameState }> {
   private mode!: IGameMode;
   private physics!: PhysicsWorld;
 
-  private readonly pendingInputs = new Map<string, PlayerInput>();
+  /** Per-player FIFO of client inputs; one is consumed per simulation tick. */
+  private readonly pendingInputs = new Map<string, PlayerInput[]>();
   private readonly spawnSlots = new Map<string, number>();
   private nextSpawnSlot = 0;
   private nextTeamIndex = 0;
@@ -329,12 +330,25 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       return;
     }
 
-    const pending = this.pendingInputs.get(client.sessionId);
-    if (pending && !shouldAcceptInput(input.seq, pending.seq)) {
+    let queue = this.pendingInputs.get(client.sessionId);
+    if (!queue) {
+      queue = [];
+      this.pendingInputs.set(client.sessionId, queue);
+    }
+    const newest = queue[queue.length - 1];
+    if (newest && !shouldAcceptInput(input.seq, newest.seq)) {
       return;
     }
+    queue.push(input);
 
-    this.pendingInputs.set(client.sessionId, input);
+    // Bound the backlog (latency / speed-hack guard). Dropped inputs fold
+    // their one-shot actions into the next one so a tap is never lost.
+    while (queue.length > MATCH_CONFIG.maxInputBacklog) {
+      const dropped = queue.shift()!;
+      const next = queue[0]!;
+      next.useSkill ||= dropped.useSkill;
+      next.isFiring ||= dropped.isFiring;
+    }
   }
 
   private handleQaGrant(client: Client, message: unknown): void {
@@ -480,16 +494,24 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     this.checkMatchEnd();
   }
 
+  /**
+   * Consumes exactly one queued input per player per tick, in order, and acks
+   * it through `lastProcessedInputSeq`. The client predictor replays every
+   * input after that ack, so 1 input == 1 tick keeps both sides in step. With
+   * an empty queue the physics world keeps applying the previous input.
+   */
   private flushInputs(): void {
-    for (const [playerId, input] of this.pendingInputs) {
+    for (const [playerId, queue] of this.pendingInputs) {
       const player = this.state.players.get(playerId);
       if (!player || !player.connected || !player.isAlive) {
+        queue.length = 0;
         continue;
       }
+      const input = queue.shift();
+      if (!input) continue;
       this.physics.queueInput(playerId, input);
       player.lastProcessedInputSeq = input.seq;
     }
-    this.pendingInputs.clear();
   }
 
   private processPhysicsResult(result: ReturnType<PhysicsWorld["tick"]>): void {

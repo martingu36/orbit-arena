@@ -34,60 +34,16 @@ import {
 import type {
   ChassisId,
   SpawnPoint,
-  IPhysicsWorld,
+
   PhysicsPlayerSnapshot,
   PlayerInput,
   PlayerSpawn,
-  ProjectileKind,
+
   WeaponId,
 } from "shared";
-import type { ProjectileSnapshot } from "./BasicPhysicsWorld.js";
-import type {
-  DestructibleSnapshot,
-  PickupSnapshot,
-  PlayerHudSnapshot,
-} from "../physics/index.js";
-import { createPhysicsWorld } from "./physicsFactory.js";
+import { PhysicsWorld } from "../physics/index.js";
 import { createGameMode } from "../modes/index.js";
 import type { IGameMode } from "../modes/index.js";
-
-interface ProjectileSnapshotProvider {
-  getProjectileSnapshots(): readonly ProjectileSnapshot[];
-}
-
-interface RawProjectileRecord {
-  readonly id: string;
-  readonly ownerId: string;
-  readonly weapon: WeaponId;
-  readonly kind: ProjectileKind;
-  readonly x: number;
-  readonly y: number;
-  readonly vx: number;
-  readonly vy: number;
-  readonly radius: number;
-  readonly damage: number;
-  readonly explosive: boolean;
-  readonly explosionRadius: number;
-  readonly explosionDamage: number;
-  readonly bouncesRemaining: number;
-  readonly pierceDestructibles: boolean;
-  readonly lifetimeRemainingSeconds?: number;
-  readonly lifetimeSeconds?: number;
-}
-
-interface ProjectileRecordProvider {
-  readonly projectiles?: ReadonlyMap<string, RawProjectileRecord>;
-}
-
-interface ContentSnapshotProvider {
-  getDestructibleSnapshots?(): readonly DestructibleSnapshot[];
-  getPickupSnapshots?(): readonly PickupSnapshot[];
-  getPlayerHudSnapshots?(): readonly PlayerHudSnapshot[];
-  grantWeapon?(playerId: string, weapon: WeaponId): void;
-  grantPowerUp?(playerId: string, powerUp: number): void;
-  dropPlayerItems?(playerId: string): number;
-  qaDamage?(playerId: string, amount: number): void;
-}
 
 interface QaGrantPayload {
   readonly targetId?: string;
@@ -111,11 +67,12 @@ function spawnSlotCount(mode: GameMode): number {
 /**
  * Authoritative room for FFA/TDM/Gun Game. Owns match lifecycle, input
  * ingestion, scoring, respawns, disconnect/forfeit and tie-breaker rules.
- * Physics is stepped through the shared `IPhysicsWorld` boundary.
+ * Physics is stepped through `PhysicsWorld` (which implements the shared
+ * `IPhysicsWorld` contract plus the snapshot/QA helpers the room needs).
  */
 export class ArenaRoom extends Room<{ state: GameState }> {
   private mode!: IGameMode;
-  private physics!: IPhysicsWorld;
+  private physics!: PhysicsWorld;
 
   private readonly pendingInputs = new Map<string, PlayerInput>();
   private readonly spawnSlots = new Map<string, number>();
@@ -166,7 +123,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       phase: this.state.phase,
     };
 
-    this.physics = await createPhysicsWorld();
+    this.physics = await PhysicsWorld.create();
 
     this.onMessage(INPUT_MESSAGE, (client, message) => {
       this.handleInput(client, message);
@@ -330,7 +287,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       dropped.isAlive = false;
       dropped.health = 0;
       dropped.respawnTimerSeconds = 0;
-      (this.physics as ContentSnapshotProvider).dropPlayerItems?.(sessionId);
+      this.physics.dropPlayerItems(sessionId);
       this.dropPlayerItems(dropped);
       this.syncArenaContent();
     }
@@ -401,7 +358,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       target.equippedWeapon = weapon;
       target.weaponSockets.clear();
       for (const socket of sockets) target.weaponSockets.push(socket);
-      (this.physics as ContentSnapshotProvider).grantWeapon?.(targetId, weapon);
+      this.physics.grantWeapon(targetId, weapon);
     }
 
     if (
@@ -410,11 +367,11 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       payload.powerUp >= 0 &&
       payload.powerUp <= 3
     ) {
-      (this.physics as ContentSnapshotProvider).grantPowerUp?.(targetId, payload.powerUp);
+      this.physics.grantPowerUp(targetId, payload.powerUp);
     }
 
     if (typeof payload.damage === "number" && Number.isFinite(payload.damage) && payload.damage > 0) {
-      (this.physics as ContentSnapshotProvider).qaDamage?.(targetId, Math.min(200, payload.damage));
+      this.physics.qaDamage(targetId, Math.min(200, payload.damage));
     }
 
     this.syncPlayerHud();
@@ -535,7 +492,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     this.pendingInputs.clear();
   }
 
-  private processPhysicsResult(result: ReturnType<IPhysicsWorld["tick"]>): void {
+  private processPhysicsResult(result: ReturnType<PhysicsWorld["tick"]>): void {
     for (const elimination of result.eliminations) {
       const victim = this.state.players.get(elimination.victimId);
       if (victim) {
@@ -654,7 +611,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
   }
 
   private syncProjectiles(): void {
-    const snapshots = this.readProjectileSnapshots();
+    const snapshots = this.physics.getProjectileSnapshots();
     const seen = new Set<string>();
     for (const snapshot of snapshots) {
       seen.add(snapshot.id);
@@ -687,8 +644,8 @@ export class ArenaRoom extends Room<{ state: GameState }> {
   }
 
   private syncArenaContent(): void {
-    const provider = this.physics as ContentSnapshotProvider;
-    const destructibles = provider.getDestructibleSnapshots?.() ?? [];
+    const provider = this.physics;
+    const destructibles = provider.getDestructibleSnapshots();
     const seenDestructibles = new Set<string>();
     for (const snapshot of destructibles) {
       seenDestructibles.add(snapshot.id);
@@ -712,7 +669,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       if (!seenDestructibles.has(id)) this.state.destructibles.delete(id);
     }
 
-    const pickups = provider.getPickupSnapshots?.() ?? [];
+    const pickups = provider.getPickupSnapshots();
     const seenPickups = new Set<string>();
     for (const snapshot of pickups) {
       seenPickups.add(snapshot.id);
@@ -736,8 +693,8 @@ export class ArenaRoom extends Room<{ state: GameState }> {
   }
 
   private syncPlayerHud(): void {
-    const provider = this.physics as ContentSnapshotProvider;
-    const snapshots = provider.getPlayerHudSnapshots?.() ?? [];
+    const provider = this.physics;
+    const snapshots = provider.getPlayerHudSnapshots();
     for (const snapshot of snapshots) {
       const player = this.state.players.get(snapshot.id);
       if (!player) continue;
@@ -764,40 +721,6 @@ export class ArenaRoom extends Room<{ state: GameState }> {
         if (!seen.has(Number(key))) player.activePowerUps.delete(key);
       }
     }
-  }
-
-  private readProjectileSnapshots(): readonly ProjectileSnapshot[] {
-    const provider = this.physics as Partial<ProjectileSnapshotProvider>;
-    if (typeof provider.getProjectileSnapshots === "function") {
-      return provider.getProjectileSnapshots();
-    }
-    const records = (this.physics as unknown as ProjectileRecordProvider).projectiles;
-    if (!records) {
-      return [];
-    }
-    const snapshots: ProjectileSnapshot[] = [];
-    for (const record of records.values()) {
-      snapshots.push({
-        id: record.id,
-        ownerId: record.ownerId,
-        weapon: record.weapon,
-        kind: record.kind,
-        x: record.x,
-        y: record.y,
-        vx: record.vx,
-        vy: record.vy,
-        radius: record.radius,
-        damage: record.damage,
-        explosive: record.explosive,
-        explosionRadius: record.explosionRadius,
-        explosionDamage: record.explosionDamage,
-        bouncesRemaining: record.bouncesRemaining,
-        pierceDestructibles: record.pierceDestructibles,
-        lifetimeRemainingSeconds:
-          record.lifetimeRemainingSeconds ?? record.lifetimeSeconds ?? 0,
-      });
-    }
-    return snapshots;
   }
 
   private maybeStartFromLobby(): void {

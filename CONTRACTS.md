@@ -211,7 +211,7 @@ Gated by `ORBIT_QA_TEST_HOOKS=1`; absent in production.
   - `powerUp` applies a physics-authoritative power-up effect.
   - `damage` applies direct authoritative damage (capped at 200).
 
-Server env `ORBIT_REQUIRE_RAPIER=1` makes room creation fail if Rapier 2D cannot initialize instead of falling back to the simplified `BasicPhysicsWorld` (the fallback is always logged). The QA harness sets it; recommended for production.
+Rapier 2D (`@dimforge/rapier2d-compat`, WASM embedded) is the only physics backend: if it cannot initialize, room creation fails. (The old `BasicPhysicsWorld` fallback and `ORBIT_REQUIRE_RAPIER` were removed; the fallback simulated a different game.)
 
 ## `IPhysicsWorld` Boundary
 

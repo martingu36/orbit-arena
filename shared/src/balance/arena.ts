@@ -89,7 +89,6 @@ export const CRATE_DROP_TABLE: readonly PickupDropRule[] = [
 export const PHYSICS = {
   gravity: 0,
   playerRestitution: 0.45,
-  linearDampingPerSecond: 0.92,
   maxCollisionIterations: 4,
   maxProjectiles: 256,
   barrelExplosionImpulse: 220,

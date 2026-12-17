@@ -233,8 +233,6 @@ async function startServer() {
     ...process.env,
     PORT: String(PORT),
     ORBIT_QA_TEST_HOOKS: "1",
-    // Fail loudly instead of silently testing the BasicPhysicsWorld fallback.
-    ORBIT_REQUIRE_RAPIER: "1",
   };
   const child = spawn(process.execPath, [SERVER_CLI, SERVER_ENTRY], {
     cwd: REPO_ROOT,

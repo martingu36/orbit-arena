@@ -10,6 +10,8 @@ import {
   WeaponId,
   DestructibleKind,
   destructiblePlacements,
+  SAW_TUNING,
+  SCORING,
 } from "shared";
 import type { DamageEvent, PlayerInput } from "shared";
 import { createPhysicsWorld } from "../physics-world.js";
@@ -395,6 +397,57 @@ test("heavy ram damage has a per-target cooldown during sustained contact", asyn
       ramHits <= Math.ceil(seconds / traits.ramCooldownSeconds),
       `ram hit ${ramHits} times in ${seconds}s`,
     );
+  } finally {
+    world.dispose();
+  }
+});
+
+test("earlier attackers inside the assist window are credited on the kill", async () => {
+  const world = await createPhysicsWorld({ spawnContent: false });
+  try {
+    for (const [id, x] of [["victim", 0], ["early", -300], ["helper", 300], ["killer", 0]] as const) {
+      world.addPlayer({ id, chassis: ChassisId.Standard, team: TeamId.None, x, y: id === "killer" ? 300 : 0, facingAngle: 0 });
+    }
+    const hp = CHASSIS_STATS[ChassisId.Standard].maxHealth;
+    const hit = (sourcePlayerId: string, damage: number) =>
+      world.applyRadialDamage({ sourcePlayerId, weapon: WeaponId.BasePistol, center: { x: 0, y: 0 }, radius: 1, damage, impulse: 0 });
+
+    hit("early", 10);
+    // Let the early hit fall out of the assist window.
+    const windowTicks = Math.ceil((SCORING.assistWindowSeconds + 0.5) / TICK_SECONDS);
+    for (let i = 0; i < windowTicks; i += 1) world.tick(TICK_SECONDS);
+    hit("helper", 20);
+    world.tick(TICK_SECONDS);
+    hit("killer", hp);
+    const result = world.tick(TICK_SECONDS);
+
+    const elimination = result.eliminations.find((e) => e.victimId === "victim");
+    assert.ok(elimination, "a kill applied between ticks is reported by the next tick");
+    assert.equal(elimination.killerId, "killer");
+    assert.deepEqual([...elimination.assistedBy], ["helper"]);
+  } finally {
+    world.dispose();
+  }
+});
+
+test("circular saw contact damage ticks at SAW_TUNING.damageIntervalSeconds", async () => {
+  const world = await createPhysicsWorld({ spawnContent: false });
+  try {
+    const radius = CHASSIS_STATS[ChassisId.Standard].radius;
+    world.addPlayer({ id: "saw", chassis: ChassisId.Standard, team: TeamId.None, x: 0, y: 0, facingAngle: 0 });
+    world.addPlayer({ id: "dummy", chassis: ChassisId.Heavy, team: TeamId.None, x: radius * 2 + 4, y: 0, facingAngle: Math.PI });
+    world.setPlayerLoadout("saw", WeaponId.CircularSaw, [WeaponId.CircularSaw]);
+    let sawHits = 0;
+    const seconds = 1;
+    for (let tick = 0; tick < Math.round(seconds / TICK_SECONDS); tick += 1) {
+      // Both drive into each other so contact is sustained despite knockback.
+      world.queueInput("saw", makeInput(tick + 1, 1, 0, 0));
+      world.queueInput("dummy", makeInput(tick + 1, -1, 0, Math.PI));
+      const result = world.tick(TICK_SECONDS);
+      sawHits += result.damageEvents.filter((e: DamageEvent) => e.weapon === WeaponId.CircularSaw).length;
+    }
+    const expected = seconds / SAW_TUNING.damageIntervalSeconds;
+    assert.ok(sawHits >= expected - 1 && sawHits <= expected + 1, `saw hit ${sawHits} times in ${seconds}s (expected ~${expected})`);
   } finally {
     world.dispose();
   }

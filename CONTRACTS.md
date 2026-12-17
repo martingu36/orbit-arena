@@ -144,7 +144,7 @@ Gun Game sequence (`GUN_GAME_SEQUENCE`): `Pistol -> Shotgun -> Machine Gun -> La
 | TDM | 2-8 | 40 kills | 4000 | 240s | no | Blue/Red (`TDM_TEAMS`, preferred 3v3/4v4) |
 | Gun Game | 2-8 | 6 weapon tiers | 0 | 240s | yes | no |
 
-`SCORING` / `SCORE_EVENTS`: kill +100, assist +40, destructible-damage assist +20, kill-streak bonus +25 per consecutive kill, multiplier x2.
+`SCORING` / `SCORE_EVENTS`: kill +100, assist +40 (any other enemy who damaged the victim within `assistWindowSeconds` = 5s; computed by physics in `EliminationEvent.assistedBy`), destructible-damage assist +20, kill-streak bonus +25 per consecutive kill, multiplier x2.
 
 `MATCH_CONFIG`: tickRate 20 (20-30 allowed), warmup 3s, suddenDeath 30s, forfeitTimeout 10s (1v1), disconnectGrace 3s (>2 players), lastPlayerStandingTimeout 10s, respawnDelay 3s, interpolationDelay 100ms, maxInputBacklog 4, maxKillFeedEntries 6, killFeedLifetime 3s.
 
@@ -261,6 +261,8 @@ The room appends one `KillFeedEntryState` per elimination (`id` = `kf-<n>`, `kil
 
 - Arena/world units, accel/radii/projectile speeds/lifetimes/spread values.
 - `RECOIL_IMPULSE`: None 0, Low 45, Medium 90, High 160.
+- `SAW_TUNING`: reach +10, one damage tick per 0.2s, damage × clamp(0.5 + speed/220, 0.5, 2), knockback 40.
+- `PHYSICS.ramMinImpactSpeed` 30: slower chassis contacts are not rams.
 - Laser heat model (35 heat/s, 28 cool/s, 100 max, 1.8s lockout) to satisfy "overheating".
 - Pickup lifetime 18s, crate drop weights, pillar sentinel HP 9999.
 - `lastScoreTick` uses server tick as score timestamp for tie-breaker #3.
@@ -274,4 +276,4 @@ The room appends one `KillFeedEntryState` per elimination (`id` = `kf-<n>`, `kil
 | Phase 2 prep | Expanded to full spec: all 3 chassis traits, all 8 weapons (incl. heat), all 4 power-ups, arena/destructible/pickup/drop constants, FFA/TDM/GunGame rules + scoring + edge-case timers, additive schema fields for HUD/teams/power-ups/kill feed/pickups, physics interface pickup/drop events. |
 | Phase 3 integration | Added gated QA hooks (`testTimeRemainingSeconds`, `qa-grant`) and authoritative arena-content/HUD snapshot synchronization; no production input or Colyseus schema changes. |
 | Onboarding cleanup | Added `network/rooms.ts` (room names, room-code rules, mode/name parsing, message names) so server, client and QA bots share one definition; `MATCH_CONFIG.warmupSeconds`; documented `PlayerState.respawnTimerSeconds`; consented-leave and `ORBIT_REQUIRE_RAPIER` semantics. No Colyseus schema changes. |
-| Overhaul | Shared arena layout + spawn pads; deterministic shared movement model, Rapier lengthUnit fix, exact fire rates; ordered one-input-per-tick queue (`maxInputBacklog`); client prediction/reconciliation + server-time interpolation; monotonic `tick`; arena reset per match; Heavy ram cooldown; additive `PlayerState.isBot` + server bots (`BOT_CONFIG`); kill feed now populated; `hit-confirm` message. |
+| Overhaul | Shared arena layout + spawn pads; deterministic shared movement model, Rapier lengthUnit fix, exact fire rates; ordered one-input-per-tick queue (`maxInputBacklog`); client prediction/reconciliation + server-time interpolation; monotonic `tick`; arena reset per match; Heavy ram cooldown; additive `PlayerState.isBot` + server bots (`BOT_CONFIG`); kill feed now populated; `hit-confirm` message; assists credited; saw/ram constants moved to shared (saw no longer ticks twice per step). |

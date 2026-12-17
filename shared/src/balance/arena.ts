@@ -90,6 +90,8 @@ export const PHYSICS = {
   gravity: 0,
   playerRestitution: 0.45,
   maxCollisionIterations: 4,
+  /** Minimum relative speed for a chassis collision to count as a ram. */
+  ramMinImpactSpeed: 30,
   maxProjectiles: 256,
   barrelExplosionImpulse: 220,
   projectileWallBounceRestitution: 0.8,

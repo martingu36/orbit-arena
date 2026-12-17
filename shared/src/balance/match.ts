@@ -67,6 +67,8 @@ export type TdmTeamId = (typeof TDM_TEAMS)[number];
 export const SCORING = {
   kill: 100,
   assist: 40,
+  /** Damage dealt within this many seconds before a kill earns an assist. */
+  assistWindowSeconds: 5,
   destructibleDamage: 20,
   killStreakBonusPerKill: 25,
   multiplierPowerUp: 2,

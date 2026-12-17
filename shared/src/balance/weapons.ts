@@ -39,6 +39,20 @@ export interface WeaponStats {
 }
 
 /** Physical impulse applied to the firing chassis, opposite to the shot. */
+/** Circular Saw contact model (it has no projectile). */
+export const SAW_TUNING = {
+  /** Reach beyond the wielder's chassis radius. */
+  reach: 10,
+  /** Contact damage is applied at most this often per wielder. */
+  damageIntervalSeconds: 0.2,
+  /** Damage scales with the wielder's speed: factor = clamp(min + speed / referenceSpeed, min, max). */
+  referenceSpeed: 220,
+  minSpeedFactor: 0.5,
+  maxSpeedFactor: 2,
+  /** Push applied to each victim per damage tick. */
+  knockbackImpulse: 40,
+} as const;
+
 export const RECOIL_IMPULSE: Readonly<Record<RecoilLevel, number>> = {
   [RecoilLevel.None]: 0,
   [RecoilLevel.Low]: 45,

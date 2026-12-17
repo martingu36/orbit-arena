@@ -8,6 +8,8 @@ import {
   DAMAGE,
   DESTRUCTIBLE_STATS,
   PHYSICS,
+  SAW_TUNING,
+  SCORING,
   POWER_UP_STATS,
   RECOIL_IMPULSE,
   STARTING_WEAPON_ID,
@@ -61,10 +63,6 @@ const PLAYER_FRICTION = 0;
 const PROJECTILE_ID_PREFIX = "projectile-";
 const PICKUP_ID_PREFIX = "pickup-";
 const DESTRUCTIBLE_ID_PREFIX = "destructible-";
-const HIT_IMPULSE_SCALE = 0.35;
-const SAW_RANGE = 10;
-const SAW_SPEED_REF = 220;
-const RAM_MIN_DELTA_V = 30;
 
 interface ActiveEffect {
   powerUp: PowerUpId;
@@ -93,6 +91,8 @@ interface PlayerRecord {
   overheated: boolean;
   laserTickCooldown: number;
   sawTickCooldown: number;
+  /** Attacker id -> sim time of their latest damage (assist credit). */
+  damagedBy: Map<string, number>;
   input: PlayerInput | null;
   lastInputSeq: number;
   lastMoveDir: Vector2;
@@ -228,6 +228,8 @@ export class PhysicsWorld implements IPhysicsWorld {
   private readonly players = new Map<string, PlayerRecord>();
   private readonly projectiles = new Map<string, ProjectileRecord>();
   private readonly destructibles = new Map<string, DestructibleRecord>();
+  /** Simulated seconds since the world was created (assist windows). */
+  private simTime = 0;
   private readonly pickups = new Map<string, PickupRecord>();
   private eliminations: EliminationEvent[] = [];
   private destroyedDestructibles: DestructibleDestroyedEvent[] = [];
@@ -311,6 +313,7 @@ export class PhysicsWorld implements IPhysicsWorld {
       overheated: false,
       laserTickCooldown: 0,
       sawTickCooldown: 0,
+      damagedBy: new Map(),
       input: null,
       lastInputSeq: INVALID_INPUT_SEQUENCE,
       lastMoveDir: { x: Math.cos(spawn.facingAngle), y: Math.sin(spawn.facingAngle) },
@@ -461,12 +464,13 @@ export class PhysicsWorld implements IPhysicsWorld {
   tick(deltaSeconds: number): PhysicsTickResult {
     const deltaTime = Math.min(Math.max(deltaSeconds, 0), MAX_STEP_SECONDS);
     const damageEvents: DamageEvent[] = [];
-    this.eliminations = [];
-    this.destroyedDestructibles = [];
+    // Eliminations / destructions caused between ticks (applyRadialDamage,
+    // QA damage) are kept and reported by this tick.
     this.pickupCollections = [];
     this.legacyPickups = [];
 
     if (deltaTime > 0) {
+      this.simTime += deltaTime;
       this.world.timestep = deltaTime;
 
       for (const player of this.players.values()) {
@@ -495,11 +499,13 @@ export class PhysicsWorld implements IPhysicsWorld {
 
     const eliminations = this.eliminations;
     this.eliminations = [];
+    const destroyedDestructibles = this.destroyedDestructibles;
+    this.destroyedDestructibles = [];
 
     return {
       damageEvents,
       eliminations,
-      destroyedDestructibles: this.destroyedDestructibles,
+      destroyedDestructibles,
       pickups: this.legacyPickups,
       pickupCollections: this.pickupCollections,
     };
@@ -666,6 +672,8 @@ export class PhysicsWorld implements IPhysicsWorld {
     this.pickups.clear();
     this.projectiles.clear();
     this.ramCooldowns.clear();
+    this.eliminations = [];
+    this.destroyedDestructibles = [];
     if (this.spawnContent) {
       for (const placement of destructiblePlacements()) {
         this.spawnDestructible(placement.kind, placement.x, placement.y);
@@ -1016,18 +1024,20 @@ export class PhysicsWorld implements IPhysicsWorld {
 
   private applySawDamage(player: PlayerRecord, damageEvents: DamageEvent[], dt: number): void {
     const weapon = WEAPON_STATS[WeaponId.CircularSaw];
-    player.sawTickCooldown -= dt;
-    // damage every 0.2s on contact
-    const interval = 0.2;
+    void dt;
+    // The cooldown is ticked once per step in tickPlayerTimers.
     if (player.sawTickCooldown > 0) return;
-    player.sawTickCooldown = interval;
+    player.sawTickCooldown = SAW_TUNING.damageIntervalSeconds;
 
     const pos = player.body.translation();
     const vel = player.body.linvel();
     const speed = Math.hypot(vel.x, vel.y);
-    const speedFactor = Math.max(0.5, Math.min(2.0, 0.5 + speed / SAW_SPEED_REF));
+    const speedFactor = Math.max(
+      SAW_TUNING.minSpeedFactor,
+      Math.min(SAW_TUNING.maxSpeedFactor, SAW_TUNING.minSpeedFactor + speed / SAW_TUNING.referenceSpeed),
+    );
     const baseDamage = weapon.contactDamage * speedFactor;
-    const reach = CHASSIS_STATS[player.chassis].radius + SAW_RANGE;
+    const reach = CHASSIS_STATS[player.chassis].radius + SAW_TUNING.reach;
 
     for (const other of this.players.values()) {
       if (!other.isAlive || other.id === player.id) continue;
@@ -1041,7 +1051,7 @@ export class PhysicsWorld implements IPhysicsWorld {
         if (dist > 0) {
           const nx = (op.x - pos.x) / dist;
           const ny = (op.y - pos.y) / dist;
-          other.body.applyImpulse({ x: nx * 40, y: ny * 40 }, true);
+          other.body.applyImpulse({ x: nx * SAW_TUNING.knockbackImpulse, y: ny * SAW_TUNING.knockbackImpulse }, true);
         }
       }
     }
@@ -1470,6 +1480,10 @@ export class PhysicsWorld implements IPhysicsWorld {
       }
     }
 
+    if (sourcePlayerId && sourcePlayerId !== target.id) {
+      target.damagedBy.set(sourcePlayerId, this.simTime);
+    }
+
     let remaining = rawAmount;
 
     if (target.shield > 0) {
@@ -1497,7 +1511,7 @@ export class PhysicsWorld implements IPhysicsWorld {
         killerId: sourcePlayerId ?? "",
         victimId: target.id,
         weapon,
-        assistedBy: [],
+        assistedBy: this.assistsFor(target, sourcePlayerId),
       });
     }
 
@@ -1508,6 +1522,17 @@ export class PhysicsWorld implements IPhysicsWorld {
       weapon,
       fatal,
     };
+  }
+
+  /** Everyone else who damaged the victim within `SCORING.assistWindowSeconds`. */
+  private assistsFor(victim: PlayerRecord, killerId: string | null): string[] {
+    const assists: string[] = [];
+    for (const [attackerId, at] of victim.damagedBy) {
+      if (attackerId === killerId || !this.players.has(attackerId)) continue;
+      if (this.simTime - at <= SCORING.assistWindowSeconds) assists.push(attackerId);
+    }
+    victim.damagedBy.clear();
+    return assists;
   }
 
   private resolveRamCollisions(damageEvents: DamageEvent[]): void {
@@ -1535,7 +1560,7 @@ export class PhysicsWorld implements IPhysicsWorld {
         const relVx = va.x - vb.x;
         const relVy = va.y - vb.y;
         const relSpeed = Math.hypot(relVx, relVy);
-        if (relSpeed < RAM_MIN_DELTA_V) continue;
+        if (relSpeed < PHYSICS.ramMinImpactSpeed) continue;
 
         const pairKey = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
         if (processed.has(pairKey)) continue;

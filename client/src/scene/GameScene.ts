@@ -8,6 +8,7 @@ import {
   MatchPhase,
   clamp,
   normalizeAngle,
+  pillarPositions,
   type GameState,
 } from "shared";
 import type { GameClient } from "../network/GameClient";
@@ -753,17 +754,10 @@ export class GameScene {
   }
 
   private buildPillars(): void {
+    // Same placements the server uses for its pillar colliders.
     const g = new Graphics();
-    const count = ARENA_CONTENT.indestructiblePillars;
-    const radius = ARENA_CONTENT.pillarRadius;
-    const ring = ARENA.radius * 0.42;
-
-    for (let i = 0; i < count; i += 1) {
-      const angle = (i / count) * TAU - Math.PI / 2;
-      const jitter = i % 2 === 0 ? 58 : -58;
-      const x = Math.cos(angle) * (ring + jitter);
-      const y = Math.sin(angle) * (ring + jitter);
-      this.drawPillar(g, x, y, radius);
+    for (const pillar of pillarPositions()) {
+      this.drawPillar(g, pillar.x, pillar.y, ARENA_CONTENT.pillarRadius);
     }
 
     this.pillarsLayer.addChild(g);

@@ -4,6 +4,7 @@ export * from "./balance/chassis.js";
 export * from "./balance/weapons.js";
 export * from "./balance/powerups.js";
 export * from "./balance/arena.js";
+export * from "./balance/layout.js";
 export * from "./balance/match.js";
 
 export * from "./network/input.js";

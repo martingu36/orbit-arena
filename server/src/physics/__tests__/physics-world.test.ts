@@ -8,6 +8,8 @@ import {
   ProjectileKind,
   TeamId,
   WeaponId,
+  DestructibleKind,
+  destructiblePlacements,
 } from "shared";
 import type { DamageEvent, PlayerInput } from "shared";
 import { createPhysicsWorld } from "../physics-world.js";
@@ -239,11 +241,10 @@ test("base pistol applies recoil and respects its fire-rate cooldown", async () 
 test("plasma barrel explodes on destruction and damages nearby players", async () => {
   const world = await createPhysicsWorld();
   try {
-    // place player near a known barrel location from arena layout: barrel 0 angle 0.55, dist 260
-    const angle = 0.55;
-    const dist = 260;
-    const bx = Math.cos(angle) * dist;
-    const by = Math.sin(angle) * dist;
+    // place player next to the first plasma barrel of the shared arena layout
+    const barrel = destructiblePlacements().find((d) => d.kind === DestructibleKind.PlasmaBarrel)!;
+    const bx = barrel.x;
+    const by = barrel.y;
     world.addPlayer({
       id: "victim",
       chassis: ChassisId.Standard,

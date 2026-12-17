@@ -1,5 +1,5 @@
 import { Container, Graphics } from "pixi.js";
-import { ARENA } from "shared";
+import { ALL_GAME_MODES, ARENA, MODE_RULES, spawnPoints } from "shared";
 import { COLORS } from "./palette";
 
 const TAU = Math.PI * 2;
@@ -82,11 +82,15 @@ export class ArenaView {
     g.circle(0, 0, ARENA.radius * 0.09).stroke({ width: 4, color: COLORS.containmentWarm, alpha: 0.2 });
     g.circle(0, 0, 8).fill({ color: COLORS.tactical, alpha: 0.2 });
 
-    for (let i = 0; i < 4; i += 1) {
-      const angle = (i / 4) * TAU + Math.PI / 4;
-      const r = ARENA.radius * 0.68;
-      const x = Math.cos(angle) * r;
-      const y = Math.sin(angle) * r;
+    // Illuminated spawn pads at the exact points the server spawns players.
+    const padCount = Math.max(...ALL_GAME_MODES.map((mode) => MODE_RULES[mode].maxPlayers));
+    const pads = spawnPoints(padCount);
+    for (let i = 0; i < pads.length; i += 1) {
+      const pad = pads[i]!;
+      const angle = Math.atan2(pad.y, pad.x);
+      const r = ARENA.spawnRadius;
+      const x = pad.x;
+      const y = pad.y;
       g.circle(x, y, 52).stroke({
         width: 2,
         color: i % 2 === 0 ? COLORS.containment : COLORS.containmentWarm,
@@ -96,7 +100,7 @@ export class ArenaView {
         color: i % 2 === 0 ? COLORS.containment : COLORS.containmentWarm,
         alpha: 0.18,
       });
-      this.prepareArc(g, ARENA.radius * 0.68, angle - 0.24, angle + 0.24);
+      this.prepareArc(g, r, angle - 0.12, angle + 0.12);
       g.stroke({ width: 16, color: i % 2 === 0 ? COLORS.containment : COLORS.containmentWarm, alpha: 0.08 });
     }
 

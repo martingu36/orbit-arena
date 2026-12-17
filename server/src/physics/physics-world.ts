@@ -18,6 +18,8 @@ import {
   PickupKind,
   DestructibleKind,
   PowerUpId,
+  destructiblePlacements,
+  pillarPositions,
   shouldAcceptInput,
 } from "shared";
 import type {
@@ -637,34 +639,17 @@ export class PhysicsWorld implements IPhysicsWorld {
   }
 
   private spawnArenaContent(): void {
-    // Indestructible pillars
-    for (const p of this.getPillarPositions()) {
+    // Shared layout: the client draws exactly these placements.
+    for (const p of pillarPositions()) {
       this.spawnPillar(p.x, p.y);
     }
-
-    // Supply crates (deterministic placement ring)
-    for (let i = 0; i < ARENA_CONTENT.supplyCrates; i += 1) {
-      const angle = (i / ARENA_CONTENT.supplyCrates) * Math.PI * 2 + 0.2;
-      const dist = 180 + (i % 3) * 160;
-      this.spawnDestructible(DestructibleKind.SupplyCrate, Math.cos(angle) * dist, Math.sin(angle) * dist);
-    }
-
-    // Plasma barrels
-    for (let i = 0; i < ARENA_CONTENT.plasmaBarrels; i += 1) {
-      const angle = (i / ARENA_CONTENT.plasmaBarrels) * Math.PI * 2 + 0.55;
-      const dist = 260 + (i % 2) * 140;
-      this.spawnDestructible(DestructibleKind.PlasmaBarrel, Math.cos(angle) * dist, Math.sin(angle) * dist);
+    for (const placement of destructiblePlacements()) {
+      this.spawnDestructible(placement.kind, placement.x, placement.y);
     }
   }
 
-  private getPillarPositions(): Vector2[] {
-    const positions: Vector2[] = [];
-    for (let i = 0; i < ARENA_CONTENT.indestructiblePillars; i += 1) {
-      const angle = (i / ARENA_CONTENT.indestructiblePillars) * Math.PI * 2 + Math.PI / 12;
-      const dist = ARENA.spawnRadius * 0.55;
-      positions.push({ x: Math.cos(angle) * dist, y: Math.sin(angle) * dist });
-    }
-    return positions;
+  private getPillarPositions(): readonly Vector2[] {
+    return pillarPositions();
   }
 
   private spawnPillar(x: number, y: number): void {

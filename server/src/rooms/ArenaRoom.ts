@@ -28,10 +28,12 @@ import {
   SERVER_BROADCASTS,
   sanitizePlayerInput,
   sanitizePlayerName,
+  spawnPoints,
   shouldAcceptInput,
 } from "shared";
 import type {
   ChassisId,
+  SpawnPoint,
   IPhysicsWorld,
   PhysicsPlayerSnapshot,
   PlayerInput,
@@ -99,12 +101,6 @@ interface JoinOptions {
   readonly chassis: ChassisId;
   readonly requestedMode: GameMode | null;
   readonly isPrivate: boolean;
-}
-
-interface SpawnPoint {
-  readonly x: number;
-  readonly y: number;
-  readonly facingAngle: number;
 }
 
 
@@ -982,7 +978,14 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     const chassis = player.chassis as ChassisId;
     const stats = CHASSIS_STATS[chassis];
     const slot = this.spawnSlots.get(playerId) ?? this.allocateSpawnSlot(playerId);
-    const spawn = spawnForSlot(slot, this.state.mode);
+    const enemies: { x: number; y: number }[] = [];
+    const teamMode = isTeamMode(this.state.mode as GameMode);
+    for (const other of this.state.players.values()) {
+      if (other.id === playerId || !other.isAlive || !other.connected) continue;
+      if (teamMode && other.team === player.team) continue;
+      enemies.push({ x: other.x, y: other.y });
+    }
+    const spawn = safestSpawn(this.state.mode as GameMode, enemies, slot);
     const startingWeapon = this.startingWeaponForPlayer(player);
     const sockets = CHASSIS_SOCKET_SLOTS[chassis].map(() => startingWeapon);
 
@@ -1177,15 +1180,36 @@ export class ArenaRoom extends Room<{ state: GameState }> {
 }
 
 function spawnForSlot(slot: number, mode: GameMode): SpawnPoint {
-  const count = Math.max(1, spawnSlotCount(mode));
-  const angle = -Math.PI / 2 + (2 * Math.PI * slot) / count;
-  const x = Math.cos(angle) * ARENA.spawnRadius;
-  const y = Math.sin(angle) * ARENA.spawnRadius;
-  return {
-    x,
-    y,
-    facingAngle: Math.atan2(-y, -x),
-  };
+  const points = spawnPoints(spawnSlotCount(mode));
+  return points[((slot % points.length) + points.length) % points.length] ?? points[0]!;
+}
+
+/**
+ * Respawn selection: the pad whose nearest living enemy is farthest away, so a
+ * player is never dropped next to (or in front of) whoever just killed them.
+ * Falls back to the player's own slot when nobody else is alive.
+ */
+function safestSpawn(
+  mode: GameMode,
+  enemies: readonly { readonly x: number; readonly y: number }[],
+  fallbackSlot: number,
+): SpawnPoint {
+  if (enemies.length === 0) {
+    return spawnForSlot(fallbackSlot, mode);
+  }
+  let best: SpawnPoint | null = null;
+  let bestScore = -Infinity;
+  for (const point of spawnPoints(spawnSlotCount(mode))) {
+    let nearest = Infinity;
+    for (const enemy of enemies) {
+      nearest = Math.min(nearest, Math.hypot(enemy.x - point.x, enemy.y - point.y));
+    }
+    if (nearest > bestScore) {
+      bestScore = nearest;
+      best = point;
+    }
+  }
+  return best ?? spawnForSlot(fallbackSlot, mode);
 }
 
 function parseJoinOptions(raw: unknown): JoinOptions {

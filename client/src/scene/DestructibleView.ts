@@ -12,6 +12,7 @@ export class DestructibleView {
   private drawKey = "";
   private health = -1;
   private maxHealth = -1;
+  private hitFlash = 0;
 
   constructor() {
     this.container.addChild(this.gfx);
@@ -32,6 +33,9 @@ export class DestructibleView {
       this.health !== destructible.health ||
       this.maxHealth !== destructible.maxHealth
     ) {
+      if (this.health >= 0 && destructible.health < this.health) {
+        this.hitFlash = 1;
+      }
       this.health = destructible.health;
       this.maxHealth = destructible.maxHealth;
       this.updateDamage();
@@ -87,6 +91,17 @@ export class DestructibleView {
         .lineTo(0, half * 0.62)
         .stroke({ width: 1.5, color: COLORS.tactical, alpha: 0.28 });
     }
+  }
+
+  animate(deltaSeconds: number): void {
+    if (this.hitFlash > 0) {
+      this.hitFlash = Math.max(0, this.hitFlash - deltaSeconds * 6);
+      this.gfx.tint = 0xffffff;
+      this.gfx.alpha = 0.7 + this.hitFlash * 0.3;
+      return;
+    }
+    this.gfx.tint = 0xffffff;
+    this.updateDamage();
   }
 
   private updateDamage(): void {

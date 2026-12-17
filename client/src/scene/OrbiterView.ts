@@ -62,6 +62,8 @@ export class OrbiterView {
   private alive = true;
   private displayName = "";
   private magneticShieldActive = false;
+  private hitFlash = 0;
+  private smokeCooldown = 0;
 
   constructor(id: string, isLocal: boolean) {
     this.id = id;
@@ -134,11 +136,16 @@ export class OrbiterView {
       this.shield !== player.shield ||
       this.maxShield !== player.maxShield
     ) {
+      const prevHealth = this.health;
+      const prevShield = this.shield;
       this.health = player.health;
       this.maxHealth = player.maxHealth;
       this.shield = player.shield;
       this.maxShield = player.maxShield;
       this.drawHealth();
+      if ((prevHealth >= 0 && player.health < prevHealth) || (prevShield >= 0 && player.shield < prevShield)) {
+        this.triggerHitFlash();
+      }
     }
 
     const hasMagnetic = this.hasPowerUp(player, PowerUpId.MagneticShield);
@@ -176,6 +183,36 @@ export class OrbiterView {
 
   setAim(angle: number): void {
     this.hull.rotation = angle;
+  }
+
+  animate(deltaSeconds: number): void {
+    if (this.hitFlash > 0) {
+      this.hitFlash = Math.max(0, this.hitFlash - deltaSeconds * 5.5);
+      const t = this.hitFlash;
+      this.body.tint = t > 0.01 ? 0xffffff : 0xffffff;
+      this.body.alpha = 0.55 + t * 0.45;
+    } else {
+      this.body.tint = 0xffffff;
+      this.body.alpha = 1;
+    }
+    if (this.smokeCooldown > 0) this.smokeCooldown -= deltaSeconds;
+  }
+
+  shouldEmitSmoke(): boolean {
+    if (!this.alive || this.maxHealth <= 0) return false;
+    const ratio = this.health / this.maxHealth;
+    if (ratio > 0.3) return false;
+    if (this.smokeCooldown > 0) return false;
+    this.smokeCooldown = 0.07 + Math.random() * 0.06;
+    return true;
+  }
+
+  get worldX(): number { return this.container.x; }
+  get worldY(): number { return this.container.y; }
+  get aimAngle(): number { return this.hull.rotation; }
+
+  triggerHitFlash(): void {
+    this.hitFlash = 1;
   }
 
   destroy(): void {

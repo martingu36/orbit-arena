@@ -5,6 +5,7 @@ import {
   ARENA_CONTENT,
   INPUT_RATE_HZ,
   MATCH_CONFIG,
+  MatchPhase,
   clamp,
   normalizeAngle,
   type GameState,
@@ -14,14 +15,17 @@ import {
   InputController,
   type PointerPosition,
 } from "../network/InputController";
+import { audioEngine } from "../audio/index";
+import type { AudioManager } from "../audio/AudioManager";
 import { ArenaView } from "./ArenaView";
 import { DestructibleView } from "./DestructibleView";
+import { FxSystem } from "./effects/Fx";
 import { SnapshotBuffer } from "./Interpolation";
 import { OrbiterView } from "./OrbiterView";
 import { PickupView } from "./PickupView";
 import { ProjectileView } from "./ProjectileView";
 import { SpaceBackground } from "./SpaceBackground";
-import { COLORS } from "./palette";
+import { COLORS, weaponColor } from "./palette";
 
 const CAMERA_LERP = 7;
 const CAMERA_CURSOR_OFFSET = 0.22;
@@ -38,6 +42,7 @@ export class GameScene {
   private readonly app: Application;
   private readonly client: GameClient;
   private readonly input: InputController;
+  private readonly audio: AudioManager;
   private readonly space = new SpaceBackground();
   private readonly arena = new ArenaView();
   private readonly world = new Container();
@@ -46,34 +51,48 @@ export class GameScene {
   private readonly destructiblesLayer = new Container();
   private readonly projectilesLayer = new Container();
   private readonly playersLayer = new Container();
+  private readonly fx = new FxSystem();
   private readonly statusText: Text;
 
   private readonly playerViews = new Map<string, OrbiterView>();
   private readonly playerBuffers = new Map<string, SnapshotBuffer>();
   private readonly projectileViews = new Map<string, ProjectileView>();
   private readonly projectileBuffers = new Map<string, SnapshotBuffer>();
+  private readonly projectileMeta = new Map<string, { weapon: number; kind: number; radius: number }>();
   private readonly destructibleViews = new Map<string, DestructibleView>();
   private readonly pickupViews = new Map<string, PickupView>();
   private readonly impactCooldowns = new Map<string, number>();
+  private readonly playerLastSeen = new Map<string, { health: number; shield: number; fireCooldown: number; isAlive: boolean }>();
+  private readonly playerLastVelocity = new Map<string, { vx: number; vy: number }>();
+  private readonly destructibleLast = new Map<string, { health: number; isAlive: boolean; kind: number; radius: number }>();
+  private readonly pickupActive = new Map<string, boolean>();
   private readonly unsubscribes: Array<() => void> = [];
+  private readonly seenFeedIds = new Set<string>();
+  private audioButton: HTMLButtonElement | null = null;
 
   private cameraX = 0;
   private cameraY = 0;
+  private cameraTargetX = 0;
+  private cameraTargetY = 0;
   private timeSeconds = 0;
   private inputAccumulator = 0;
   private lastLocalAim = 0;
   private receivedFirstState = false;
   private statusTimer = 0;
+  private lastPhase: number | null = null;
+  private lastTimeRemaining = -1;
 
   private constructor(app: Application, client: GameClient) {
     this.app = app;
     this.client = client;
+    this.audio = audioEngine;
 
     this.pillarsLayer.zIndex = 1;
     this.pickupsLayer.zIndex = 2;
     this.destructiblesLayer.zIndex = 3;
     this.projectilesLayer.zIndex = 4;
     this.playersLayer.zIndex = 5;
+    this.fx.container.zIndex = 6;
     this.world.sortableChildren = true;
     this.world.addChild(
       this.arena.container,
@@ -82,12 +101,14 @@ export class GameScene {
       this.destructiblesLayer,
       this.projectilesLayer,
       this.playersLayer,
+      this.fx.container,
     );
     this.buildPillars();
 
     this.space.container.zIndex = 0;
     this.world.zIndex = 1;
-    this.app.stage.addChild(this.space.container, this.world);
+    this.fx.screenOverlay.zIndex = 5;
+    this.app.stage.addChild(this.space.container, this.world, this.fx.screenOverlay);
 
     this.statusText = new Text({
       text: "",
@@ -104,6 +125,7 @@ export class GameScene {
     this.app.stage.addChild(this.statusText);
 
     this.input = new InputController(app.canvas);
+    this.createAudioButton();
     this.unsubscribes.push(
       client.onStateChange((state) => {
         this.syncState(state);
@@ -147,6 +169,7 @@ export class GameScene {
   destroy(): void {
     this.app.ticker.remove(this.handleTick);
     this.input.dispose();
+    this.removeAudioButton();
     for (const unsubscribe of this.unsubscribes) {
       unsubscribe();
     }
@@ -165,6 +188,63 @@ export class GameScene {
     this.app.destroy(true, true);
   }
 
+  toggleAudioMuted(): boolean {
+    const muted = this.audio.toggleMuted();
+    this.syncAudioButton();
+    return muted;
+  }
+
+  get audioMuted(): boolean {
+    return this.audio.isMuted;
+  }
+
+  private createAudioButton(): void {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "orbit-audio-toggle";
+    btn.style.position = "fixed";
+    btn.style.top = "14px";
+    btn.style.right = "14px";
+    btn.style.zIndex = "40";
+    btn.style.width = "40px";
+    btn.style.height = "40px";
+    btn.style.borderRadius = "999px";
+    btn.style.border = "1px solid rgba(125, 211, 252, 0.35)";
+    btn.style.background = "rgba(7, 12, 20, 0.72)";
+    btn.style.color = "#d7f7ff";
+    btn.style.font = "700 14px ui-monospace, Consolas, monospace";
+    btn.style.cursor = "pointer";
+    btn.style.backdropFilter = "blur(6px)";
+    btn.style.boxShadow = "0 0 18px rgba(34,211,238,0.12)";
+    btn.style.pointerEvents = "auto";
+    btn.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+    });
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      this.toggleAudioMuted();
+    });
+    document.body.appendChild(btn);
+    this.audioButton = btn;
+    this.syncAudioButton();
+  }
+
+  private syncAudioButton(): void {
+    if (!this.audioButton) return;
+    const muted = this.audio.isMuted;
+    this.audioButton.textContent = muted ? "SFX" : "SFX";
+    this.audioButton.title = muted ? "Unmute sound effects" : "Mute sound effects";
+    this.audioButton.style.opacity = muted ? "0.55" : "1";
+    this.audioButton.style.textDecoration = muted ? "line-through" : "none";
+    this.audioButton.setAttribute("aria-pressed", muted ? "true" : "false");
+  }
+
+  private removeAudioButton(): void {
+    this.audioButton?.remove();
+    this.audioButton = null;
+  }
+
   private readonly handleTick = (ticker: Ticker): void => {
     const deltaSeconds = Math.min(ticker.deltaMS / 1000, 0.05);
     this.update(deltaSeconds);
@@ -175,6 +255,9 @@ export class GameScene {
       this.receivedFirstState = true;
       this.setStatus("ORBIT ARENA ONLINE", 2.2);
     }
+
+    this.handleMatchAudio(state);
+    this.handleKillFeedAudio(state);
 
     const now = performance.now();
     const seenPlayers = new Set<string>();
@@ -192,6 +275,33 @@ export class GameScene {
 
       view.container.zIndex = isLocal ? 20 : 10;
       view.sync(player, this.timeSeconds);
+
+      const prev = this.playerLastSeen.get(id);
+      if (prev) {
+        if (prev.fireCooldown <= 0.001 && player.fireCooldownSeconds > prev.fireCooldown + 0.01 && player.isAlive) {
+          const pan = this.panFor(player.x);
+          const strength = this.proximity(player.x, player.y);
+          if (strength > 0.05) this.audio.playWeapon(player.equippedWeapon, pan);
+          this.fx.spawnMuzzleFlash(
+            player.x + Math.cos(player.aimAngle) * view.chassisRadius * 0.95,
+            player.y + Math.sin(player.aimAngle) * view.chassisRadius * 0.95,
+            player.aimAngle,
+            weaponColor(player.equippedWeapon),
+          );
+        }
+        if (prev.health > player.health || prev.shield > player.shield) {
+          if (this.proximity(player.x, player.y) > 0.05) {
+            this.audio.playImpactMetal(isLocal ? 0.7 : 0.35, this.panFor(player.x));
+          }
+          this.fx.spawnHitPulse(player.x, player.y, 0xffffff, view.chassisRadius * 0.9);
+        }
+      }
+      this.playerLastSeen.set(id, {
+        health: player.health,
+        shield: player.shield,
+        fireCooldown: player.fireCooldownSeconds,
+        isAlive: player.isAlive,
+      });
 
       let buffer = this.playerBuffers.get(id);
       if (!buffer) {
@@ -212,6 +322,7 @@ export class GameScene {
         this.playerViews.delete(id);
         this.playerBuffers.delete(id);
         this.impactCooldowns.delete(`player:${id}`);
+        this.playerLastSeen.delete(id);
       }
     }
 
@@ -224,6 +335,7 @@ export class GameScene {
         this.projectilesLayer.addChild(view.container);
       }
       view.sync(projectile);
+      this.projectileMeta.set(id, { weapon: projectile.weapon, kind: projectile.kind, radius: projectile.radius });
 
       let buffer = this.projectileBuffers.get(id);
       if (!buffer) {
@@ -245,9 +357,17 @@ export class GameScene {
 
     for (const [id, view] of this.projectileViews) {
       if (!seenProjectiles.has(id)) {
+        const meta = this.projectileMeta.get(id);
+        const last = this.projectileBuffers.get(id)?.last();
+        if (meta && last && (meta.weapon === 4 || meta.weapon === 5)) {
+          this.fx.spawnExplosion(last.x, last.y, weaponColor(meta.weapon), Math.max(18, meta.radius * 3.2));
+          this.shakeFromWorld(last.x, last.y, 8, 0.24);
+          if (this.proximity(last.x, last.y) > 0.03) this.audio.playExplosion(0.9, this.panFor(last.x));
+        }
         view.destroy();
         this.projectileViews.delete(id);
         this.projectileBuffers.delete(id);
+        this.projectileMeta.delete(id);
         this.impactCooldowns.delete(`projectile:${id}`);
       }
     }
@@ -261,12 +381,39 @@ export class GameScene {
         this.destructiblesLayer.addChild(view.container);
       }
       view.sync(destructible);
+
+      const prev = this.destructibleLast.get(id);
+      if (prev) {
+        if (prev.health > destructible.health && destructible.isAlive) {
+          if (this.proximity(destructible.x, destructible.y) > 0.05) this.audio.playImpactMetal(0.25, this.panFor(destructible.x));
+          this.fx.spawnHitPulse(destructible.x, destructible.y, 0xffe2a8, destructible.radius * 0.7);
+        }
+        if (prev.isAlive && !destructible.isAlive) {
+          this.fx.spawnExplosion(destructible.x, destructible.y, 0xffa24d, destructible.radius * 2.2);
+          if (this.proximity(destructible.x, destructible.y) > 0.03) {
+            this.audio.playExplosion(1.1, this.panFor(destructible.x));
+          }
+          this.shakeFromWorld(destructible.x, destructible.y, 10, 0.28);
+        }
+      }
+      this.destructibleLast.set(id, {
+        health: destructible.health,
+        isAlive: destructible.isAlive,
+        kind: destructible.kind,
+        radius: destructible.radius,
+      });
       seenDestructibles.add(id);
     });
     for (const [id, view] of this.destructibleViews) {
       if (!seenDestructibles.has(id)) {
+        const prev = this.destructibleLast.get(id);
+        if (prev?.isAlive) {
+          // removed while alive => destroyed
+          // position unknown here; skip positional FX
+        }
         view.destroy();
         this.destructibleViews.delete(id);
+        this.destructibleLast.delete(id);
       }
     }
 
@@ -279,12 +426,18 @@ export class GameScene {
         this.pickupsLayer.addChild(view.container);
       }
       view.sync(pickup, this.timeSeconds);
+      const wasActive = this.pickupActive.get(id);
+      if (wasActive === true && !pickup.isActive) {
+        if (this.proximity(pickup.x, pickup.y) > 0.08) this.audio.playPickup(this.panFor(pickup.x));
+      }
+      this.pickupActive.set(id, pickup.isActive);
       seenPickups.add(id);
     });
     for (const [id, view] of this.pickupViews) {
       if (!seenPickups.has(id)) {
         view.destroy();
         this.pickupViews.delete(id);
+        this.pickupActive.delete(id);
       }
     }
   }
@@ -323,6 +476,10 @@ export class GameScene {
 
       view.applyPosition(sample.x, sample.y, deltaSeconds, isLocal);
       view.setAim(isLocal ? localAim : sample.angle);
+      view.animate(deltaSeconds);
+      if (view.shouldEmitSmoke()) {
+        this.fx.spawnSmoke(sample.x - Math.cos(sample.angle) * view.chassisRadius * 0.2, sample.y - Math.sin(sample.angle) * view.chassisRadius * 0.2, 0.9);
+      }
 
       const distance = Math.hypot(sample.x, sample.y);
       if (distance > ARENA.radius - view.chassisRadius - 6) {
@@ -332,9 +489,12 @@ export class GameScene {
           0.6,
           now,
           480,
+          true,
         );
       }
     }
+
+    this.detectPlayerCollisions(now);
 
     for (const [id, view] of this.projectileViews) {
       const buffer = this.projectileBuffers.get(id);
@@ -349,6 +509,10 @@ export class GameScene {
       }
 
       view.apply(sample.x, sample.y, sample.vx, sample.vy);
+      if (Math.random() < 0.45) {
+        const color = this.projectileColorFor(id);
+        this.fx.spawnProjectileTrail(sample.x, sample.y, sample.vx, sample.vy, color, view.radius);
+      }
 
       const distance = Math.hypot(sample.x, sample.y);
       if (distance > ARENA.radius - view.radius - 4) {
@@ -358,14 +522,22 @@ export class GameScene {
           0.9,
           now,
           120,
+          true,
         );
       }
+    }
+
+    for (const view of this.destructibleViews.values()) {
+      view.animate(deltaSeconds);
     }
 
     this.updateCamera(localView, pointer, deltaSeconds);
     this.updateInput(deltaSeconds, localAim);
     this.updateStatus(deltaSeconds);
     this.arena.update(deltaSeconds, this.timeSeconds);
+    this.fx.update(deltaSeconds, this.timeSeconds);
+    this.updateContainmentHum(localView);
+    this.updateFinalSpotlight();
 
     const screen = this.app.screen;
     this.space.update(this.cameraX, this.cameraY, screen.width, screen.height);
@@ -395,14 +567,16 @@ export class GameScene {
       targetY = localView.container.y + offsetY;
     }
 
+    this.cameraTargetX = targetX;
+    this.cameraTargetY = targetY;
     const blend = 1 - Math.exp(-CAMERA_LERP * deltaSeconds);
     this.cameraX += (targetX - this.cameraX) * blend;
     this.cameraY += (targetY - this.cameraY) * blend;
 
     const screen = this.app.screen;
     this.world.position.set(
-      screen.width * 0.5 - this.cameraX,
-      screen.height * 0.5 - this.cameraY,
+      screen.width * 0.5 - this.cameraX + this.fx.offsetX,
+      screen.height * 0.5 - this.cameraY + this.fx.offsetY,
     );
   }
 
@@ -451,6 +625,7 @@ export class GameScene {
     strength: number,
     now: number,
     cooldownMs: number,
+    playAudio = false,
   ): void {
     const last = this.impactCooldowns.get(key) ?? -Infinity;
     if (now - last < cooldownMs) {
@@ -458,6 +633,123 @@ export class GameScene {
     }
     this.impactCooldowns.set(key, now);
     this.arena.pulseImpact(angle, strength);
+    const x = Math.cos(angle) * ARENA.radius;
+    const y = Math.sin(angle) * ARENA.radius;
+    this.fx.spawnImpactSparks(x, y, COLORS.containment, 8, 70 + strength * 80);
+    if (playAudio && this.proximity(x, y) > 0.04) {
+      this.audio.playWallZap(this.panFor(x));
+    }
+  }
+
+  private proximity(x: number, y: number): number {
+    const dx = x - this.cameraTargetX;
+    const dy = y - this.cameraTargetY;
+    const dist = Math.hypot(dx, dy);
+    return clamp(1 - dist / 1200, 0, 1);
+  }
+
+  private panFor(x: number): number {
+    return clamp((x - this.cameraTargetX) / 900, -1, 1);
+  }
+
+  private shakeFromWorld(x: number, y: number, strength: number, duration: number): void {
+    const p = this.proximity(x, y);
+    if (p <= 0) return;
+    this.fx.shake(strength * (0.25 + p * 0.75), duration);
+  }
+
+  private projectileColorFor(id: string): number {
+    const meta = this.projectileMeta.get(id);
+    if (meta) return weaponColor(meta.weapon);
+    let hash = 0;
+    for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+    const palette = [0xfff2a8, 0xffb347, 0x9fe8ff, 0xe0f7ff, 0xff7a5c, 0xc7ff6b, 0xd886ff, 0xffd166];
+    return palette[hash % palette.length] ?? 0xfff2a8;
+  }
+
+  private handleMatchAudio(state: GameState): void {
+    const phase = state.phase as number;
+    if (this.lastPhase !== null && phase !== this.lastPhase) {
+      if (phase === MatchPhase.Active) this.audio.playMatchStart();
+      if (phase === MatchPhase.Results) this.audio.playMatchEnd();
+      if (phase === MatchPhase.SuddenDeath) this.audio.playMatchStart();
+    }
+    this.lastPhase = phase;
+    this.lastTimeRemaining = state.timeRemainingSeconds;
+  }
+
+  private handleKillFeedAudio(state: GameState): void {
+    state.killFeed.forEach((entry) => {
+      if (this.seenFeedIds.has(entry.id)) return;
+      this.seenFeedIds.add(entry.id);
+      if (entry.killerId && entry.killerId === this.client.sessionId) {
+        this.audio.playKill(0);
+      }
+      if (entry.victimId && entry.victimId !== entry.killerId) {
+        const victim = this.playerViews.get(entry.victimId);
+        if (victim) {
+          this.fx.spawnExplosion(victim.worldX, victim.worldY, 0xff6b6b, 26);
+          this.shakeFromWorld(victim.worldX, victim.worldY, 4, 0.18);
+        }
+      }
+    });
+    // bound set size
+    if (this.seenFeedIds.size > 200) {
+      const keep = Array.from(this.seenFeedIds).slice(-100);
+      this.seenFeedIds.clear();
+      for (const id of keep) this.seenFeedIds.add(id);
+    }
+  }
+
+  private detectPlayerCollisions(now: number): void {
+    const ids = Array.from(this.playerViews.keys());
+    for (let i = 0; i < ids.length; i += 1) {
+      const a = this.playerViews.get(ids[i]!);
+      if (!a) continue;
+      const ba = this.playerBuffers.get(ids[i]!)?.last();
+      if (ba) this.playerLastVelocity.set(ids[i]!, { vx: ba.vx, vy: ba.vy });
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const b = this.playerViews.get(ids[j]!);
+        if (!b) continue;
+        const dx = b.worldX - a.worldX;
+        const dy = b.worldY - a.worldY;
+        const dist = Math.hypot(dx, dy);
+        const minDist = a.chassisRadius + b.chassisRadius + 2;
+        if (dist > minDist || dist <= 0.001) continue;
+        const key = `pc:${ids[i]!}:${ids[j]!}`;
+        const last = this.impactCooldowns.get(key) ?? -Infinity;
+        if (now - last < 220) continue;
+        this.impactCooldowns.set(key, now);
+        const nx = dx / dist;
+        const ny = dy / dist;
+        const cx = a.worldX + nx * a.chassisRadius;
+        const cy = a.worldY + ny * a.chassisRadius;
+        const av = this.playerLastVelocity.get(ids[i]!);
+        const bv = this.playerLastVelocity.get(ids[j]!);
+        const rel = Math.hypot((av?.vx ?? 0) - (bv?.vx ?? 0), (av?.vy ?? 0) - (bv?.vy ?? 0));
+        const power = clamp(rel / 240, 0.4, 1.8);
+        this.fx.spawnImpactSparks(cx, cy, 0xffe6a8, 14, 120 * power);
+        if (this.proximity(cx, cy) > 0.05) this.audio.playImpactMetal(0.5 * power, this.panFor(cx));
+        if (power > 1.0) this.shakeFromWorld(cx, cy, 2.5 * power, 0.12);
+      }
+    }
+  }
+
+  private updateContainmentHum(localView: OrbiterView | undefined): void {
+    if (!localView) {
+      this.audio.setContainmentHum(0);
+      return;
+    }
+    const d = Math.hypot(localView.container.x, localView.container.y);
+    const edgeDist = ARENA.radius - d;
+    const strength = clamp(1 - edgeDist / 260, 0, 1);
+    this.audio.setContainmentHum(strength);
+  }
+
+  private updateFinalSpotlight(): void {
+    const screen = this.app.screen;
+    const active = this.lastPhase === MatchPhase.Active && this.lastTimeRemaining <= 15 && this.lastTimeRemaining > 0;
+    this.fx.setFinalSeconds(active, screen.width, screen.height, this.timeSeconds);
   }
 
   private buildPillars(): void {

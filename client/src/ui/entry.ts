@@ -12,6 +12,7 @@ import {
   normalizeRoomCode,
   parseRoomCode,
   type PlayerState,
+  formatPlayerName,
 } from "shared";
 import { clear, copyText, el } from "./dom";
 import { session, type JoinOptions, type SessionSnapshot } from "./session";
@@ -392,10 +393,10 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
       const row = el("div", "flex items-center justify-between gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2");
       const left = el("div", "min-w-0");
       left.append(
-        el("p", "truncate text-sm font-bold text-white", p.name || "Pilot"),
+        el("p", "truncate text-sm font-bold text-white", formatPlayerName(p)),
         el("p", "text-[0.58rem] font-semibold uppercase tracking-[0.14em] text-slate-500", `${CHASSIS_STATS[p.chassis as ChassisId]?.displayName ?? "Standard"}${rules.usesTeams ? ` • ${p.team === 1 ? "Blue" : p.team === 2 ? "Red" : "Unassigned"}` : ""}`),
       );
-      const right = el("span", `rounded-full px-2 py-1 text-[0.55rem] font-bold uppercase tracking-[0.14em] ${p.connected ? "bg-ion-400/10 text-ion-200" : "bg-alert-400/10 text-alert-400"}`, p.connected ? "Ready" : "Link lost");
+      const right = el("span", `rounded-full px-2 py-1 text-[0.55rem] font-bold uppercase tracking-[0.14em] ${p.isBot ? "bg-white/5 text-slate-400" : p.connected ? "bg-ion-400/10 text-ion-200" : "bg-alert-400/10 text-alert-400"}`, p.isBot ? "AI" : p.connected ? "Ready" : "Link lost");
       row.append(left, right);
       rosterList.append(row);
     }

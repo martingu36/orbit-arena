@@ -146,7 +146,7 @@ Gun Game sequence (`GUN_GAME_SEQUENCE`): `Pistol -> Shotgun -> Machine Gun -> La
 
 `SCORING` / `SCORE_EVENTS`: kill +100, assist +40, destructible-damage assist +20, kill-streak bonus +25 per consecutive kill, multiplier x2.
 
-`MATCH_CONFIG`: tickRate 20 (20-30 allowed), warmup 3s, suddenDeath 30s, forfeitTimeout 10s (1v1), disconnectGrace 3s (>2 players), lastPlayerStandingTimeout 10s, respawnDelay 3s, maxKillFeedEntries 6, killFeedLifetime 3s.
+`MATCH_CONFIG`: tickRate 20 (20-30 allowed), warmup 3s, suddenDeath 30s, forfeitTimeout 10s (1v1), disconnectGrace 3s (>2 players), lastPlayerStandingTimeout 10s, respawnDelay 3s, interpolationDelay 100ms, maxInputBacklog 4, maxKillFeedEntries 6, killFeedLifetime 3s.
 
 Tie-breaker: total score -> K/D/A (kills desc, deaths asc, assists desc) -> lastScoreTick (earlier wins) -> 30s Sudden Death.
 
@@ -159,7 +159,7 @@ Tie-breaker: total score -> K/D/A (kills desc, deaths asc, assists desc) -> last
 Identity: `id`, `name` (sanitized, max 16 chars), `chassis`, `team`.
 Transform/combat: `x,y,vx,vy,aimAngle`, `health,maxHealth`, `shield,maxShield`, `isAlive`.
 Loadout: `equippedWeapon`, `weaponSockets(array<uint8>)`, `activeSocketIndex`, `fireCooldownSeconds`, `skillCooldownSeconds`, `weaponHeat`, `overheated`.
-Session/scoring: `lastProcessedInputSeq`, `kills,deaths,assists,score,killStreak,lastScoreTick`, `gunGameLevel`, `connected`, `respawnTimerSeconds` (seconds until respawn while dead; 0 when alive).
+Session/scoring: `lastProcessedInputSeq`, `kills,deaths,assists,score,killStreak,lastScoreTick`, `gunGameLevel`, `connected`, `isBot`, `respawnTimerSeconds` (seconds until respawn while dead; 0 when alive).
 Effects/HUD: `activePowerUps(map<ActivePowerUpState>)`.
 
 ### `ActivePowerUpState`
@@ -222,6 +222,40 @@ Optional additive method: `setActiveWeapon?(playerId, socketIndex)`.
 
 Events from `tick()`: `damageEvents`, `eliminations`, `destroyedDestructibles` (includes position/drop hint), `pickups` (legacy weapon pickup), `pickupCollections` (weapon+power-up).
 
+## Arena Layout (`shared/src/balance/layout.ts`)
+
+Server physics, client rendering and the bots all read positions from here; nothing else places arena content.
+
+- `ARENA_LAYOUT`: pillars ring r=360 ×6 (offset π/6); crates rings r=210 ×4 (0) and r=500 ×4 (π/8); barrels ring r=430 ×4 (π/4); spawn pads start at −π/2.
+- `pillarPositions()`, `destructiblePlacements()`, `spawnPoints(count)` (each pad has `facingAngle` toward the centre). A unit test asserts no overlaps and everything inside the wall.
+- Respawns use the pad farthest from living enemies (`safestSpawn`).
+- Every match start (incl. rematch) rebuilds crates/barrels and clears pickups/projectiles (`PhysicsWorld.resetArenaContent()`).
+
+## Movement Model & Prediction (`shared/src/sim/`)
+
+- Steering is exponential approach to `moveDir × maxSpeed × speedMultiplier` with τ = `maxSpeed / acceleration` (`steerVelocity`); Rapier linear damping is 0. Collisions/knockback/recoil/dash are velocity deltas on top, capped at `maxSpeed × MOVEMENT.hardSpeedCapMultiplier`.
+- `PHYSICS.engineLengthUnit` (30) must be set on the Rapier world: the default silently caps speed at 400 u/s.
+- Discrete weapons keep sub-tick fire-cooldown remainder (`tickFireCooldown` may go to −dt), so fire rates are exact at 20 Hz.
+- `predictChassisStep(state, input, context, dt)` is the same step the server applies; the client predictor replays every input after `lastProcessedInputSeq` with it.
+
+## Input Queue & Server Timeline
+
+- The server keeps a per-player FIFO of inputs and consumes **exactly one per tick**, acknowledging it in `PlayerState.lastProcessedInputSeq`. With an empty queue the previous input keeps applying.
+- `MATCH_CONFIG.maxInputBacklog` (4) bounds the queue; dropped inputs fold `isFiring`/`useSkill` into the next one.
+- `GameState.tick` is **monotonic for the room's lifetime** (never reset on rematch); clients derive the server timeline from it (`tick / tickRate`) and render remote entities `interpolationDelayMs` behind it.
+
+## Server Bots (`shared/src/balance/bots.ts`, `server/src/bots/`)
+
+- `PlayerState.isBot` marks a server-controlled opponent. Bots use the same `PlayerInput` path as humans (one input per tick), so physics, cooldowns and heat apply unchanged.
+- Quick-match rooms only: a lone human waiting `BOT_CONFIG.fillDelaySeconds` (4s) gets bots up to `fillTargetPlayers` (4); a warm-up started by humans tops up the same way. A joining human always gets a seat (lowest-scoring bot leaves). Bots are removed when the last human leaves the lobby.
+- Disable with server env `ORBIT_BOT_FILL=0`; with QA hooks, the create option `fillBots: boolean` overrides per room.
+- Behaviour tuning (`BOT_CONFIG`, `BOT_PREFERRED_RANGE`): reaction delay, aim turn-rate, drifting aim error, lead accuracy, fire cone, per-weapon engagement band, strafing, wall/obstacle avoidance, projectile dodge, low-HP retreat to repairs, pickup/crate seeking, barrel baiting, laser heat hysteresis, Scout dash.
+- UI shows bots as `formatPlayerName(player)` → `BOT <name>`.
+
+## Kill Feed
+
+The room appends one `KillFeedEntryState` per elimination (`id` = `kf-<n>`, `killerId` empty for self/environment kills) and keeps the newest `MATCH_CONFIG.maxKillFeedEntries`. Cleared at match start.
+
 ## Assumptions / Baselines (not explicit in spec)
 
 - Arena/world units, accel/radii/projectile speeds/lifetimes/spread values.
@@ -239,3 +273,4 @@ Events from `tick()`: `damageEvents`, `eliminations`, `destroyedDestructibles` (
 | Phase 2 prep | Expanded to full spec: all 3 chassis traits, all 8 weapons (incl. heat), all 4 power-ups, arena/destructible/pickup/drop constants, FFA/TDM/GunGame rules + scoring + edge-case timers, additive schema fields for HUD/teams/power-ups/kill feed/pickups, physics interface pickup/drop events. |
 | Phase 3 integration | Added gated QA hooks (`testTimeRemainingSeconds`, `qa-grant`) and authoritative arena-content/HUD snapshot synchronization; no production input or Colyseus schema changes. |
 | Onboarding cleanup | Added `network/rooms.ts` (room names, room-code rules, mode/name parsing, message names) so server, client and QA bots share one definition; `MATCH_CONFIG.warmupSeconds`; documented `PlayerState.respawnTimerSeconds`; consented-leave and `ORBIT_REQUIRE_RAPIER` semantics. No Colyseus schema changes. |
+| Overhaul | Shared arena layout + spawn pads; deterministic shared movement model, Rapier lengthUnit fix, exact fire rates; ordered one-input-per-tick queue (`maxInputBacklog`); client prediction/reconciliation + server-time interpolation; monotonic `tick`; arena reset per match; Heavy ram cooldown; additive `PlayerState.isBot` + server bots (`BOT_CONFIG`); kill feed now populated. |

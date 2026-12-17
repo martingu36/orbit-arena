@@ -9,6 +9,7 @@ import {
   WeaponId,
   clamp,
   type PlayerState,
+  formatPlayerName,
 } from "shared";
 import { COLORS, rivalColor, teamColor, weaponColor } from "./palette";
 
@@ -154,7 +155,7 @@ export class OrbiterView {
 
     this.setAlive(player.isAlive);
 
-    const name = player.name.trim().length > 0 ? player.name : "ORBITER";
+    const name = formatPlayerName(player, "ORBITER");
     if (name !== this.displayName) {
       this.displayName = name;
       this.applyLabel();

@@ -9,6 +9,7 @@ import {
   ALL_POWER_UP_IDS,
   ALL_WEAPON_IDS,
   ARENA_CONTENT,
+  BOT_CONFIG,
   ChassisId,
   GameMode,
   GUN_GAME_SEQUENCE,
@@ -233,6 +234,8 @@ async function startServer() {
     ...process.env,
     PORT: String(PORT),
     ORBIT_QA_TEST_HOOKS: "1",
+    // Scenarios count exact players; the bot scenario opts in per room.
+    ORBIT_BOT_FILL: "0",
   };
   const child = spawn(process.execPath, [SERVER_CLI, SERVER_ENTRY], {
     cwd: REPO_ROOT,
@@ -710,6 +713,51 @@ async function scenarioPrivateCode() {
   }
 }
 
+async function scenarioServerBots() {
+  const client = new Client(ENDPOINT);
+  const room = await client.create(ARENA_ROOM_NAME, {
+    name: "Lone-Human",
+    mode: GameMode.FFA,
+    fillBots: true,
+    testTimeRemainingSeconds: 40,
+  });
+  registerMessageHandlers(room);
+  try {
+    const botsOf = () => playersOf(room).filter(({ p }) => p.isBot);
+    await waitFor("bots fill the lobby", () => botsOf().length >= BOT_CONFIG.fillTargetPlayers - 1, (BOT_CONFIG.fillDelaySeconds + 3) * 1000);
+    check(
+      "Bots: lone human's quick match is topped up with bots",
+      playersOf(room).length === BOT_CONFIG.fillTargetPlayers && botsOf().length === BOT_CONFIG.fillTargetPlayers - 1,
+      `players=${playersOf(room).length} bots=${botsOf().length}`,
+    );
+    await waitFor("bot match active", () => room.state.phase === MatchPhase.Active, (MATCH_CONFIG.warmupSeconds + 3) * 1000);
+    check("Bots: match starts without a second human", true);
+
+    const start = new Map(botsOf().map(({ id, p }) => [id, { x: p.x, y: p.y }]));
+    await sleep(2000);
+    const moved = botsOf().filter(({ id, p }) => {
+      const s = start.get(id);
+      return s && Math.hypot(p.x - s.x, p.y - s.y) > 60;
+    });
+    check("Bots: bots move around the arena", moved.length === botsOf().length, `moved=${moved.length}/${botsOf().length}`);
+
+    const botKills = () => botsOf().reduce((sum, { p }) => sum + p.kills, 0);
+    await waitFor("a bot scores a kill", () => botKills() > 0, 30000, 200);
+    check("Bots: bots fight and score kills", botKills() > 0, `kills=${botKills()}`);
+    const feed = [];
+    room.state.killFeed.forEach((e) => feed.push(e));
+    check(
+      "Kill feed: eliminations are published with names",
+      feed.length > 0 && feed.every((e) => e.victimName.length > 0 && e.id.length > 0),
+      `entries=${feed.length}`,
+    );
+  } finally {
+    try {
+      await room.leave(true);
+    } catch {}
+  }
+}
+
 async function scenarioReconnect() {
   const bots = [];
   try {
@@ -875,6 +923,7 @@ async function main() {
       ["1v1 consented exit", scenarioConsentedExit],
       ["Reconnect", scenarioReconnect],
       ["Private room code", scenarioPrivateCode],
+      ["Server bots", scenarioServerBots],
       [">2p item drop", scenarioDisconnectItemDrop],
       ["Tie-breaker / Sudden Death", scenarioTieBreaker],
     ];

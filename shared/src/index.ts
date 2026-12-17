@@ -6,6 +6,7 @@ export * from "./balance/powerups.js";
 export * from "./balance/arena.js";
 export * from "./balance/layout.js";
 export * from "./balance/match.js";
+export * from "./balance/bots.js";
 
 export * from "./network/input.js";
 export * from "./network/state.js";

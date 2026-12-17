@@ -6,6 +6,7 @@
   MODE_RULES,
   type GameState,
   type PlayerState,
+  formatPlayerName,
 } from "shared";
 import { clear, el } from "./dom";
 import type { SessionSnapshot } from "./session";
@@ -35,7 +36,7 @@ function rankPlayers(state: GameState): PlayerState[] {
 function podiumSlot(player: PlayerState | undefined, rank: number): HTMLElement {
   const wrap = el("div", `flex flex-col items-center justify-end ${rank === 1 ? "order-2" : rank === 2 ? "order-1" : "order-3"}`);
   const avatar = el("div", `mb-2 grid h-12 w-12 place-items-center rounded-full border font-black ${rank === 1 ? "border-gold-400/50 bg-gold-400/15 text-gold-200 h-14 w-14" : rank === 2 ? "border-slate-300/30 bg-slate-300/10 text-slate-200" : "border-orange-400/30 bg-orange-400/10 text-orange-200"}`, player ? (player.name || "?").slice(0, 1).toUpperCase() : "—");
-  const name = el("p", "max-w-[8rem] truncate text-center text-xs font-bold text-white", player?.name ?? "—");
+  const name = el("p", "max-w-[8rem] truncate text-center text-xs font-bold text-white", player ? formatPlayerName(player) : "—");
   const score = el("p", "mt-0.5 font-mono text-[0.65rem] font-semibold text-slate-400", player ? `${player.score} pts` : "");
   const barH = rank === 1 ? "h-24" : rank === 2 ? "h-16" : "h-12";
   const bar = el("div", `podium-bar mt-2 flex w-full max-w-[8rem] items-start justify-center rounded-t-xl border border-b-0 px-2 pt-2 ${barH} ${RANK_STYLES[rank] ?? "border-white/10 bg-white/5 text-slate-300"}`);
@@ -51,7 +52,7 @@ function scoreRow(player: PlayerState, rank: number, local: boolean): HTMLElemen
     (() => {
       const name = el("div", "min-w-0");
       name.append(
-        el("p", `truncate font-bold ${local ? "text-ion-200" : "text-white"}`, player.name || "Pilot"),
+        el("p", `truncate font-bold ${local ? "text-ion-200" : "text-white"}`, formatPlayerName(player)),
         el("p", "text-[0.55rem] font-semibold uppercase tracking-[0.14em] text-slate-500", CHASSIS_STATS[player.chassis as ChassisId]?.displayName ?? "Standard"),
       );
       return name;
@@ -161,7 +162,7 @@ export function createResultsView(callbacks: ResultsCallbacks): ResultsView {
         (redBox.lastElementChild as HTMLElement).textContent = String(red);
       } else {
         winner.textContent = isLocalWinner ? "VICTORY" : "FINAL RESULTS";
-        subtitle.textContent = champion ? (isLocalWinner ? "You topped the arena." : `${champion.name || "Pilot"} takes the ring.`) : "No pilots survived the arena.";
+        subtitle.textContent = champion ? (isLocalWinner ? "You topped the arena." : `${formatPlayerName(champion)} takes the ring.`) : "No pilots survived the arena.";
         teamBox.classList.add("hidden"); teamBox.classList.remove("grid");
       }
 

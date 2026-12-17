@@ -72,6 +72,8 @@ export const PlayerState = schema(
     lastScoreTick: t.uint32().default(0),
     gunGameLevel: t.uint8().default(0),
     connected: t.boolean().default(true),
+    /** Server-controlled AI opponent (quick-match filler). */
+    isBot: t.boolean().default(false),
     /** Active timed power-up effects for HUD rendering. */
     activePowerUps: t.map(ActivePowerUpState),
   },

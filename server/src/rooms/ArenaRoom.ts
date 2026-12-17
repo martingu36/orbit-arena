@@ -4,6 +4,7 @@ import {
   ActivePowerUpState,
   ALL_CHASSIS_IDS,
   ARENA,
+  BOT_CONFIG,
   CHASSIS_SOCKET_SLOTS,
   CHASSIS_STATS,
   DEFAULT_CHASSIS_ID,
@@ -12,6 +13,7 @@ import {
   DestructibleState,
   GameState,
   INPUT_MESSAGE,
+  KillFeedEntryState,
   MATCH_CONFIG,
   MatchPhase,
   MODE_RULES,
@@ -44,6 +46,8 @@ import type {
 import { PhysicsWorld } from "../physics/index.js";
 import { createGameMode } from "../modes/index.js";
 import type { IGameMode } from "../modes/index.js";
+import { BotBrain } from "../bots/BotBrain.js";
+import type { BotWorldView } from "../bots/BotBrain.js";
 
 interface QaGrantPayload {
   readonly targetId?: string;
@@ -82,6 +86,13 @@ export class ArenaRoom extends Room<{ state: GameState }> {
   private privateRoom = false;
   private qaTimeRemainingOverride: number | null = null;
 
+  /** AI opponents keyed by their player id (quick matches only). */
+  private readonly bots = new Map<string, BotBrain>();
+  private fillWithBots = false;
+  private botFillWaitSeconds = 0;
+  private botSequence = 0;
+  private killFeedSequence = 0;
+
   private lonePlayerTimer: Delayed | null = null;
   private warmupTimer: Delayed | null = null;
 
@@ -116,6 +127,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       await this.setPrivate(true);
     }
 
+    this.fillWithBots = readBotFill(options, this.privateRoom);
     this.state.roomId = this.roomId;
     this.metadata = {
       mode: modeId,
@@ -167,18 +179,31 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     }
 
     const joinOptions = parseJoinOptions(options);
-    const stats = CHASSIS_STATS[joinOptions.chassis];
-    const slot = this.allocateSpawnSlot(client.sessionId);
+    // A human always gets a seat: a quick-match bot gives up its place.
+    if (this.state.players.size >= this.maxClients) {
+      this.removeOneBot();
+    }
+    this.addParticipant(client.sessionId, joinOptions.name, joinOptions.chassis, false);
+    this.botFillWaitSeconds = 0;
+    this.cancelLonePlayerTimer();
+    this.maybeStartFromLobby();
+    void this.syncMetadata();
+  }
+
+  /** Creates the schema entry + physics body for a human or a bot. */
+  private addParticipant(id: string, name: string, chassis: ChassisId, isBot: boolean): void {
+    const stats = CHASSIS_STATS[chassis];
+    const slot = this.allocateSpawnSlot(id);
     const spawn = spawnForSlot(slot, this.state.mode);
-    const sockets = CHASSIS_SOCKET_SLOTS[joinOptions.chassis].map(() =>
+    const sockets = CHASSIS_SOCKET_SLOTS[chassis].map(() =>
       this.startingWeapon(),
     );
     const team = this.assignTeam();
 
     const player = new PlayerState();
-    player.id = client.sessionId;
-    player.name = joinOptions.name;
-    player.chassis = joinOptions.chassis;
+    player.id = id;
+    player.name = name;
+    player.chassis = chassis;
     player.team = team;
     player.x = spawn.x;
     player.y = spawn.y;
@@ -190,31 +215,29 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     player.isAlive = true;
     player.equippedWeapon = this.startingWeapon();
     player.connected = true;
+    player.isBot = isBot;
     player.fireCooldownSeconds = 0;
     player.respawnTimerSeconds = 0;
     player.gunGameLevel = 0;
 
     player.weaponSockets.clear();
-    for (const socket of CHASSIS_SOCKET_SLOTS[joinOptions.chassis]) {
+    for (const socket of CHASSIS_SOCKET_SLOTS[chassis]) {
       void socket;
       player.weaponSockets.push(this.startingWeapon());
     }
 
-    this.state.players.set(client.sessionId, player);
+    this.state.players.set(id, player);
 
     this.physics.addPlayer({
-      id: client.sessionId,
-      chassis: joinOptions.chassis,
+      id: id,
+      chassis: chassis,
       team,
       x: spawn.x,
       y: spawn.y,
       facingAngle: spawn.facingAngle,
     } satisfies PlayerSpawn);
-    this.physics.setPlayerLoadout(client.sessionId, this.startingWeapon(), sockets);
+    this.physics.setPlayerLoadout(id, this.startingWeapon(), sockets);
 
-    this.cancelLonePlayerTimer();
-    this.maybeStartFromLobby();
-    void this.syncMetadata();
   }
 
   async onLeave(client: Client, code?: number): Promise<void> {
@@ -234,6 +257,8 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       // In lobby/warmup remove immediately (no mid-match penalty). In results keep for podium.
       if (this.state.phase !== MatchPhase.Results) {
         this.removeLobbyPlayer(client.sessionId);
+        // Bots only exist to keep humans company.
+        if (this.humanCount() === 0) this.removeAllBots();
         this.cancelWarmupIfNotEnoughPlayers();
       }
       void this.syncMetadata();
@@ -455,11 +480,13 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       this.state.phase !== MatchPhase.Active &&
       this.state.phase !== MatchPhase.SuddenDeath
     ) {
+      this.updateBotFill(deltaSeconds);
       this.state.tick = (this.state.tick + 1) >>> 0;
       return;
     }
 
     this.flushInputs();
+    this.driveBots(deltaSeconds);
 
     for (const [playerId, player] of this.state.players) {
       if (!player.connected) {
@@ -535,6 +562,8 @@ export class ArenaRoom extends Room<{ state: GameState }> {
         elimination.assistedBy,
       );
 
+      this.pushKillFeed(elimination.killerId, elimination.victimId, elimination.weapon);
+
       // Gun Game: sync killer's weapon loadout after progression.
       if (this.state.mode === GameMode.GunGame && killer && creditedKill) {
         this.syncGunGameLoadout(killer);
@@ -554,6 +583,26 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       if (hitEnemy) {
         this.mode.recordDestructibleScore(this.state, sourceId);
       }
+    }
+  }
+
+  /** Kill feed (HUD + kill chime + death burst on clients), newest last. */
+  private pushKillFeed(killerId: string, victimId: string, weapon: WeaponId): void {
+    const victim = this.state.players.get(victimId);
+    const killer = killerId && killerId !== victimId ? this.state.players.get(killerId) : undefined;
+    const entry = new KillFeedEntryState();
+    this.killFeedSequence += 1;
+    entry.id = `kf-${this.killFeedSequence}`;
+    entry.killerId = killer ? killerId : "";
+    entry.killerName = killer?.name ?? "";
+    entry.victimId = victimId;
+    entry.victimName = victim?.name ?? "";
+    entry.weapon = weapon;
+    entry.tick = this.state.tick;
+    entry.isAssist = false;
+    this.state.killFeed.push(entry);
+    while (this.state.killFeed.length > MATCH_CONFIG.maxKillFeedEntries) {
+      this.state.killFeed.shift();
     }
   }
 
@@ -747,6 +796,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     if (this.state.phase !== MatchPhase.Waiting) {
       return;
     }
+    this.topUpWithBots();
     this.state.phase = MatchPhase.Warmup;
     void this.syncMetadata();
     this.broadcast(SERVER_BROADCASTS.lobbyWarmup, { seconds: MATCH_CONFIG.warmupSeconds });
@@ -787,6 +837,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     }
 
     // Rematches start on a fresh arena (crates/barrels rebuilt, pickups cleared).
+    this.state.killFeed.clear();
     this.physics.resetArenaContent();
     this.syncArenaContent();
     this.syncProjectiles();
@@ -936,6 +987,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       facingAngle: spawn.facingAngle,
     } satisfies PlayerSpawn);
     this.physics.setPlayerLoadout(playerId, startingWeapon, sockets);
+    this.bots.get(playerId)?.reset();
 
     player.x = spawn.x;
     player.y = spawn.y;
@@ -1050,6 +1102,91 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     return ranked[0] ?? connected[0];
   }
 
+  // ---- Bots -----------------------------------------------------------------
+
+  private humanCount(): number {
+    let count = 0;
+    for (const player of this.state.players.values()) {
+      if (!player.isBot && player.connected) count += 1;
+    }
+    return count;
+  }
+
+  /** A lone human in a quick-match lobby gets bot opponents after a short wait. */
+  private updateBotFill(deltaSeconds: number): void {
+    if (!this.fillWithBots || this.state.phase !== MatchPhase.Waiting || this.humanCount() === 0) {
+      this.botFillWaitSeconds = 0;
+      return;
+    }
+    this.botFillWaitSeconds += deltaSeconds;
+    if (this.botFillWaitSeconds >= BOT_CONFIG.fillDelaySeconds) {
+      this.botFillWaitSeconds = 0;
+      this.topUpWithBots();
+      this.maybeStartFromLobby();
+    }
+  }
+
+  private topUpWithBots(): void {
+    if (!this.fillWithBots || this.humanCount() === 0) return;
+    const target = Math.min(BOT_CONFIG.fillTargetPlayers, this.maxClients);
+    while (this.state.players.size < target) {
+      this.addBot();
+    }
+    void this.syncMetadata();
+  }
+
+  private addBot(): void {
+    this.botSequence += 1;
+    const id = `bot-${this.botSequence}`;
+    const names = BOT_CONFIG.names;
+    const taken = new Set(Array.from(this.state.players.values(), (p) => p.name));
+    const name = names.find((n) => !taken.has(n)) ?? `${names[this.botSequence % names.length]}-${this.botSequence}`;
+    const chassis = ALL_CHASSIS_IDS[Math.floor(Math.random() * ALL_CHASSIS_IDS.length)] ?? DEFAULT_CHASSIS_ID;
+    this.addParticipant(id, name, chassis, true);
+    this.bots.set(id, new BotBrain(id));
+  }
+
+  /** Frees a seat for a human: bots in the lobby go first, else the lowest scorer. */
+  private removeOneBot(): void {
+    const bots = Array.from(this.state.players.values()).filter((p) => p.isBot);
+    if (bots.length === 0) return;
+    bots.sort((a, b) => a.score - b.score);
+    this.removeBot(bots[0]!.id);
+  }
+
+  private removeBot(id: string): void {
+    this.bots.delete(id);
+    this.state.players.delete(id);
+    this.spawnSlots.delete(id);
+    this.physics.removePlayer(id);
+  }
+
+  private removeAllBots(): void {
+    for (const id of Array.from(this.bots.keys())) this.removeBot(id);
+  }
+
+  /** Bots feed the same input path as humans (one input per tick). */
+  private driveBots(deltaSeconds: number): void {
+    if (this.bots.size === 0) return;
+    const state = this.state;
+    // Getters: each bot gets fresh iterators over the live schema collections.
+    const view: BotWorldView = {
+      teamMode: isTeamMode(state.mode as GameMode),
+      weaponPickupsUseful: state.mode !== GameMode.GunGame,
+      get players() { return state.players.values(); },
+      get projectiles() { return state.projectiles.values(); },
+      get destructibles() { return state.destructibles.values(); },
+      get pickups() { return state.pickups.values(); },
+    };
+    for (const [id, brain] of this.bots) {
+      const player = this.state.players.get(id);
+      if (!player || !player.isAlive) continue;
+      const input = brain.decide(view, deltaSeconds);
+      this.physics.queueInput(id, input);
+      player.lastProcessedInputSeq = input.seq;
+    }
+  }
+
   private removeLobbyPlayer(playerId: string): void {
     this.state.players.delete(playerId);
     this.spawnSlots.delete(playerId);
@@ -1111,6 +1248,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
         phase: this.state.phase,
         private: this.privateRoom,
         players: this.state.players.size,
+        humans: this.humanCount(),
       },
     });
   }
@@ -1176,6 +1314,19 @@ function readQaTimeOverride(raw: unknown): number | null {
   const value = (raw as Record<string, unknown>)["testTimeRemainingSeconds"];
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
   return Math.max(1, Math.min(600, value));
+}
+
+/**
+ * Quick matches fill with bots unless the server runs with ORBIT_BOT_FILL=0.
+ * With QA hooks on, a `fillBots` create option overrides either way.
+ */
+function readBotFill(raw: unknown, isPrivate: boolean): boolean {
+  if (process.env.ORBIT_QA_TEST_HOOKS === "1" && typeof raw === "object" && raw !== null) {
+    const value = (raw as Record<string, unknown>)["fillBots"];
+    if (typeof value === "boolean") return value;
+  }
+  if (process.env.ORBIT_BOT_FILL === "0") return false;
+  return !isPrivate;
 }
 
 function readRoomCode(raw: unknown): string | null {

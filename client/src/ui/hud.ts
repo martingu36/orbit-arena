@@ -12,6 +12,7 @@
 
   WEAPON_STATS,
   WeaponId,
+  formatPlayerName,
   type ActivePowerUpState,
   type GameState,
   type KillFeedEntryState,
@@ -60,7 +61,7 @@ function scoreKey(player: PlayerState): string {
   return `${player.score}|${player.kills}|${player.deaths}|${player.assists}|${player.connected ? 1 : 0}`;
 }
 
-interface FeedItem { id: string; key: string; born: number; entry: KillFeedEntryState; }
+interface FeedItem { id: string; key: string; born: number; killer: string; victim: string; weapon: number; isAssist: boolean; }
 function feedKey(entry: KillFeedEntryState): string {
   return `${entry.id}|${entry.killerId}|${entry.victimId}|${entry.weapon}|${entry.tick}|${entry.isAssist}`;
 }
@@ -213,8 +214,8 @@ export function createHudView(): HudView {
       if (p.id === sessionId) row.classList.add("is-local");
       if (!p.connected) row.classList.add("is-out");
       const rank = el("span", `font-mono font-bold ${index === 0 ? "text-gold-300" : "text-slate-500"}`, String(index + 1));
-      const name = el("span", `truncate font-semibold ${p.id === sessionId ? "text-ion-200" : "text-slate-200"}`, p.name || "Pilot");
-      name.title = p.name || "Pilot";
+      const name = el("span", `truncate font-semibold ${p.id === sessionId ? "text-ion-200" : "text-slate-200"}`, formatPlayerName(p));
+      name.title = formatPlayerName(p);
       row.append(rank, name, el("span", "text-right font-mono font-bold text-ion-300", String(p.kills)), el("span", "text-right font-mono text-slate-400", String(p.deaths)), el("span", "text-right font-mono font-bold text-white", String(p.score)));
       lbRows.append(row);
     });
@@ -328,10 +329,18 @@ export function createHudView(): HudView {
         const key = feedKey(entry);
         if (seen.has(key)) return;
         seen.add(key);
-        feedItems.push({ id: String(++feedSeq), key, born: performance.now(), entry: { ...entry } as KillFeedEntryState });
+        // Copy now: schema entries are reused/shifted by later patches.
+        feedItems.push({
+          id: String(++feedSeq),
+          key,
+          born: performance.now(),
+          killer: entry.killerId ? formatPlayerName({ name: entry.killerName, isBot: state.players.get(entry.killerId)?.isBot }) : "Arena",
+          victim: formatPlayerName({ name: entry.victimName, isBot: state.players.get(entry.victimId)?.isBot }),
+          weapon: entry.weapon,
+          isAssist: entry.isAssist,
+        });
       });
-      // keep most recent 6
-      while (feedItems.length > 6) feedItems.shift();
+      while (feedItems.length > MATCH_CONFIG.maxKillFeedEntries) feedItems.shift();
     }
     const now = performance.now();
     const ttl = MATCH_CONFIG.killFeedLifetimeSeconds * 1000;
@@ -344,10 +353,10 @@ export function createHudView(): HudView {
       const opacity = age > ttl - 500 ? Math.max(0, (ttl - age) / 500) : 1;
       const row = el("div", "kill-feed-item hud-panel rounded-xl px-3 py-2 text-[0.66rem] font-semibold text-slate-200");
       row.style.opacity = String(opacity);
-      const killer = el("span", "text-ion-200", item.entry.killerName || "Pilot");
-      const sep = el("span", "mx-1.5 text-slate-500", item.entry.isAssist ? "assist" : "→");
-      const victim = el("span", "text-alert-400", item.entry.victimName || "Pilot");
-      const weapon = el("span", "ml-2 text-[0.56rem] uppercase tracking-[0.12em] text-slate-500", shortWeapon(item.entry.weapon));
+      const killer = el("span", "text-ion-200", item.killer);
+      const sep = el("span", "mx-1.5 text-slate-500", item.isAssist ? "assist" : "→");
+      const victim = el("span", "text-alert-400", item.victim);
+      const weapon = el("span", "ml-2 text-[0.56rem] uppercase tracking-[0.12em] text-slate-500", shortWeapon(item.weapon));
       row.append(killer, sep, victim, weapon);
       feed.append(row);
     }

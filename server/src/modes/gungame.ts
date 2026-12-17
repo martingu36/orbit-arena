@@ -1,6 +1,7 @@
 ﻿import { GUN_GAME_SEQUENCE, GameMode, MODE_RULES, SCORING } from "shared";
 import type { GameState, PlayerState, WeaponId } from "shared";
 import type { IGameMode, WinnerResolution } from "./types.js";
+import { applyMultiplier, killPoints } from "./scoring.js";
 
 /**
  * Gun Game: each kill advances the killer one weapon tier. First player to
@@ -33,7 +34,7 @@ export class GunGameMode implements IGameMode {
       const wasFinalWeaponKill = this.isFinalTier(killer.gunGameLevel);
       killer.kills += 1;
       killer.killStreak += 1;
-      killer.score += this.killPoints(killer.killStreak, killer);
+      killer.score += killPoints(killer, killer.killStreak);
       killer.lastScoreTick = state.tick;
 
       if (!wasFinalWeaponKill) {
@@ -57,7 +58,7 @@ export class GunGameMode implements IGameMode {
         continue;
       }
       assistant.assists += 1;
-      assistant.score += this.applyMultiplier(assistant, SCORING.assist);
+      assistant.score += applyMultiplier(assistant, SCORING.assist);
       assistant.lastScoreTick = state.tick;
     }
   }
@@ -67,7 +68,7 @@ export class GunGameMode implements IGameMode {
     if (!source) {
       return;
     }
-    source.score += this.applyMultiplier(source, SCORING.destructibleDamage);
+    source.score += applyMultiplier(source, SCORING.destructibleDamage);
     source.lastScoreTick = state.tick;
   }
 
@@ -132,14 +133,5 @@ export class GunGameMode implements IGameMode {
     return level >= GUN_GAME_SEQUENCE.length - 1;
   }
 
-  private killPoints(killStreak: number, player: PlayerState): number {
-    const streakBonus = Math.max(0, killStreak - 1) * SCORING.killStreakBonusPerKill;
-    return this.applyMultiplier(player, SCORING.kill + streakBonus);
-  }
 
-  private applyMultiplier(player: PlayerState, base: number): number {
-    const multEntry = (player.activePowerUps as unknown as { get?: (k: string) => { value: number } | undefined })?.get?.("3");
-    const factor = (multEntry?.value ?? 0) > 1 ? SCORING.multiplierPowerUp : 1;
-    return base * factor;
-  }
 }

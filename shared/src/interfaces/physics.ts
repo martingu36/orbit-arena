@@ -80,6 +80,8 @@ export interface DestructibleDestroyedEvent {
   readonly dropKind: PickupKind;
   readonly dropWeapon?: WeaponId;
   readonly dropPowerUp?: PowerUpId;
+  /** Players damaged by this destructible's explosion (plasma barrels). */
+  readonly damagedPlayerIds?: readonly string[];
 }
 
 export interface PickupCollectedEvent {

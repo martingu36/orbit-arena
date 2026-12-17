@@ -523,59 +523,46 @@ export class ArenaRoom extends Room<{ state: GameState }> {
         victim.respawnTimerSeconds = MATCH_CONFIG.respawnDelaySeconds;
       }
 
-      // TDM friendly fire prevention at rules layer: physics may emit damage,
-      // but room/mode must not award score for friendly kills.
       const killer = this.state.players.get(elimination.killerId);
-      const isFriendlyFire =
-        this.state.mode === GameMode.TDM &&
-        !!killer &&
-        !!victim &&
-        killer.id !== victim.id &&
-        killer.team !== TeamId.None &&
-        killer.team === victim.team;
+      // A credited kill: an enemy (not yourself, not a teammate in TDM).
+      const creditedKill = this.areEnemies(elimination.killerId, elimination.victimId);
 
-      if (!isFriendlyFire) {
-        this.mode.recordElimination(
-          this.state,
-          elimination.killerId,
-          elimination.victimId,
-          elimination.assistedBy,
-        );
-      } else {
-        // Still count victim death but no killer reward.
-        this.mode.recordElimination(this.state, elimination.victimId, elimination.victimId, []);
-        // The self-elimination above would wrongly increment victim kills; correct it.
-        if (victim) {
-          victim.kills = Math.max(0, victim.kills - 1);
-          victim.score = Math.max(0, victim.score - 100);
-          victim.killStreak = 0;
-          // restore killer streak unaffected
-        }
-        if (killer) {
-          // ensure killer not rewarded
-        }
-      }
+      // The mode owns scoring, including TDM's "no credit for team kills" rule.
+      this.mode.recordElimination(
+        this.state,
+        elimination.killerId,
+        elimination.victimId,
+        elimination.assistedBy,
+      );
 
       // Gun Game: sync killer's weapon loadout after progression.
-      if (this.state.mode === GameMode.GunGame && killer && killer.id !== victim?.id && !isFriendlyFire) {
+      if (this.state.mode === GameMode.GunGame && killer && creditedKill) {
         this.syncGunGameLoadout(killer);
       }
 
-      if (
-        this.state.phase === MatchPhase.SuddenDeath &&
-        elimination.killerId !== elimination.victimId &&
-        !isFriendlyFire
-      ) {
+      if (this.state.phase === MatchPhase.SuddenDeath && creditedKill) {
         this.endMatchByPlayer(elimination.killerId);
         return;
       }
     }
 
+    // Section 5.2: +20 only for a destroyed block/barrel that damages an enemy.
     for (const destroyed of result.destroyedDestructibles) {
-      if (destroyed.sourcePlayerId) {
-        this.mode.recordDestructibleScore(this.state, destroyed.sourcePlayerId);
+      const sourceId = destroyed.sourcePlayerId;
+      if (!sourceId) continue;
+      const hitEnemy = (destroyed.damagedPlayerIds ?? []).some((id) => this.areEnemies(sourceId, id));
+      if (hitEnemy) {
+        this.mode.recordDestructibleScore(this.state, sourceId);
       }
     }
+  }
+
+  private areEnemies(aId: string, bId: string): boolean {
+    if (aId === bId) return false;
+    const a = this.state.players.get(aId);
+    const b = this.state.players.get(bId);
+    if (!a || !b) return false;
+    return !isTeamMode(this.state.mode as GameMode) || a.team !== b.team;
   }
 
   private syncGunGameLoadout(player: PlayerState): void {

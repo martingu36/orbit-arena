@@ -1,6 +1,7 @@
 ﻿import { GameMode, MODE_RULES, SCORING } from "shared";
 import type { GameState, PlayerState } from "shared";
 import type { IGameMode, WinnerResolution } from "./types.js";
+import { applyMultiplier, killPoints } from "./scoring.js";
 
 /**
  * Free-For-All rule engine.
@@ -35,7 +36,7 @@ export class FFAMode implements IGameMode {
     if (killer && killer.id !== victimId) {
       killer.kills += 1;
       killer.killStreak += 1;
-      killer.score += this.killPoints(killer.killStreak, killer);
+      killer.score += killPoints(killer, killer.killStreak);
       killer.lastScoreTick = state.tick;
     }
 
@@ -48,7 +49,7 @@ export class FFAMode implements IGameMode {
         continue;
       }
       assistant.assists += 1;
-      assistant.score += this.applyMultiplier(assistant, SCORING.assist);
+      assistant.score += applyMultiplier(assistant, SCORING.assist);
       assistant.lastScoreTick = state.tick;
     }
   }
@@ -58,7 +59,7 @@ export class FFAMode implements IGameMode {
     if (!source) {
       return;
     }
-    source.score += this.applyMultiplier(source, SCORING.destructibleDamage);
+    source.score += applyMultiplier(source, SCORING.destructibleDamage);
     source.lastScoreTick = state.tick;
   }
 
@@ -99,16 +100,7 @@ export class FFAMode implements IGameMode {
     return { kind: "winner", winnerId: first.id };
   }
 
-  private killPoints(killStreak: number, player: PlayerState): number {
-    const streakBonus = Math.max(0, killStreak - 1) * SCORING.killStreakBonusPerKill;
-    return this.applyMultiplier(player, SCORING.kill + streakBonus);
-  }
 
-  private applyMultiplier(player: PlayerState, base: number): number {
-    const multEntry = (player.activePowerUps as unknown as { get?: (k: string) => { value: number } | undefined })?.get?.("3");
-    const factor = (multEntry?.value ?? 0) > 1 ? SCORING.multiplierPowerUp : 1;
-    return base * factor;
-  }
 
   private isExactTie(a: PlayerState, b: PlayerState): boolean {
     const at = a.lastScoreTick > 0 ? a.lastScoreTick : Number.MAX_SAFE_INTEGER;

@@ -3,6 +3,7 @@ import type { GameState, PlayerState, TeamId } from "shared";
 import { MODE_RULES } from "shared";
 import { GameMode } from "shared";
 import type { IGameMode, WinnerResolution } from "./types.js";
+import { applyMultiplier, killPoints } from "./scoring.js";
 
 export class TDMode implements IGameMode {
   readonly mode = GameMode.TDM;
@@ -38,7 +39,7 @@ export class TDMode implements IGameMode {
     if (killer && killer.id !== victimId && !isFriendly) {
       killer.kills += 1;
       killer.killStreak += 1;
-      killer.score += this.killPoints(killer.killStreak, killer);
+      killer.score += killPoints(killer, killer.killStreak);
       killer.lastScoreTick = state.tick;
     }
 
@@ -53,7 +54,7 @@ export class TDMode implements IGameMode {
       // no friendly assist credit
       if (killer && assistant.team !== 0 && assistant.team === killer.team) {
         assistant.assists += 1;
-        assistant.score += this.applyMultiplier(assistant, SCORING.assist);
+        assistant.score += applyMultiplier(assistant, SCORING.assist);
         assistant.lastScoreTick = state.tick;
       } else if (!killer) {
         // ignore
@@ -66,7 +67,7 @@ export class TDMode implements IGameMode {
     if (!source) {
       return;
     }
-    source.score += this.applyMultiplier(source, SCORING.destructibleDamage);
+    source.score += applyMultiplier(source, SCORING.destructibleDamage);
     source.lastScoreTick = state.tick;
   }
 
@@ -143,16 +144,7 @@ export class TDMode implements IGameMode {
     return tick;
   }
 
-  private killPoints(killStreak: number, player: PlayerState): number {
-    const streakBonus = Math.max(0, killStreak - 1) * SCORING.killStreakBonusPerKill;
-    return this.applyMultiplier(player, SCORING.kill + streakBonus);
-  }
 
-  private applyMultiplier(player: PlayerState, base: number): number {
-    const multEntry = (player.activePowerUps as unknown as { get?: (k: string) => { value: number } | undefined })?.get?.("3");
-    const factor = (multEntry?.value ?? 0) > 1 ? SCORING.multiplierPowerUp : 1;
-    return base * factor;
-  }
 
   private compare(a: PlayerState, b: PlayerState): number {
     if (a.score !== b.score) return b.score - a.score;

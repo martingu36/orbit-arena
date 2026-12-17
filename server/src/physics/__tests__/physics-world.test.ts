@@ -372,3 +372,30 @@ test("magnetic shield absorbs damage before health", async () => {
     world.dispose();
   }
 });
+
+test("heavy ram damage has a per-target cooldown during sustained contact", async () => {
+  const world = await createPhysicsWorld({ spawnContent: false });
+  try {
+    world.addPlayer({ id: "heavy", chassis: ChassisId.Heavy, team: TeamId.None, x: -200, y: 0, facingAngle: 0 });
+    world.addPlayer({ id: "scout", chassis: ChassisId.Scout, team: TeamId.None, x: 200, y: 0, facingAngle: Math.PI });
+    const traits = CHASSIS_STATS[ChassisId.Heavy].traits;
+    let ramHits = 0;
+    const seconds = 2;
+    const ticks = Math.round(seconds / TICK_SECONDS);
+    for (let tick = 0; tick < ticks; tick += 1) {
+      world.queueInput("heavy", makeInput(tick + 1, 1, 0, 0));
+      world.queueInput("scout", makeInput(tick + 1, -1, 0, Math.PI));
+      const result = world.tick(TICK_SECONDS);
+      ramHits += result.damageEvents.filter((e: DamageEvent) => e.sourcePlayerId === "heavy").length;
+    }
+    // Head-on driving keeps them pressed together; without a cooldown this
+    // used to apply ram damage on every contact tick.
+    assert.ok(ramHits >= 1, "the heavy should land at least one ram");
+    assert.ok(
+      ramHits <= Math.ceil(seconds / traits.ramCooldownSeconds),
+      `ram hit ${ramHits} times in ${seconds}s`,
+    );
+  } finally {
+    world.dispose();
+  }
+});

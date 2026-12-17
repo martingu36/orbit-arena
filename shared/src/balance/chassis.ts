@@ -24,6 +24,8 @@ export interface ChassisTraitStats {
   readonly ramMinRelativeSpeed: number;
   /** Heavy: flat bonus damage applied on qualifying ram collisions. */
   readonly ramBonusDamage: number;
+  /** Heavy: minimum seconds between ram hits on the same target (sustained contact is not a new ram). */
+  readonly ramCooldownSeconds: number;
 }
 
 export interface ChassisStats {
@@ -48,6 +50,7 @@ const NO_TRAITS: ChassisTraitStats = {
   ramDamageMultiplier: 1,
   ramMinRelativeSpeed: 0,
   ramBonusDamage: 0,
+  ramCooldownSeconds: 0,
 };
 
 /**
@@ -100,6 +103,7 @@ export const CHASSIS_STATS: Readonly<Record<ChassisId, ChassisStats>> = {
       ramDamageMultiplier: 1.35,
       ramMinRelativeSpeed: 120,
       ramBonusDamage: 12,
+      ramCooldownSeconds: 0.6,
     },
   },
 };

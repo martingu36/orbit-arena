@@ -237,6 +237,8 @@ export class PhysicsWorld implements IPhysicsWorld {
   private pickupSequence = 0;
   private destructibleSequence = 0;
   private rngState = RNG_SEED;
+  /** Per attacker>target ram cooldowns (seconds remaining). */
+  private readonly ramCooldowns = new Map<string, number>();
 
   private readonly spawnContent: boolean;
 
@@ -480,6 +482,10 @@ export class PhysicsWorld implements IPhysicsWorld {
         this.clampPlayerSpeed(player);
       }
 
+      for (const [key, remaining] of this.ramCooldowns) {
+        if (remaining - deltaTime <= 0) this.ramCooldowns.delete(key);
+        else this.ramCooldowns.set(key, remaining - deltaTime);
+      }
       this.resolveRamCollisions(damageEvents);
       this.updateProjectiles(deltaTime, damageEvents);
       this.updatePickups(deltaTime);
@@ -1261,7 +1267,7 @@ export class PhysicsWorld implements IPhysicsWorld {
     // Barrel explosion
     if (target.kind === DestructibleKind.PlasmaBarrel) {
       const stats = DESTRUCTIBLE_STATS[DestructibleKind.PlasmaBarrel];
-      this.applyRadialDamageInternal(
+      const blast = this.applyRadialDamageInternal(
         {
           sourcePlayerId,
           weapon: WeaponId.MissileLauncher, // credited as explosive environment damage; weapon id is nominal
@@ -1272,6 +1278,10 @@ export class PhysicsWorld implements IPhysicsWorld {
         },
         true,
       );
+      // Lets the rules layer award the "barrel that damages an enemy" bonus.
+      (destroyedEvent as { damagedPlayerIds?: readonly string[] }).damagedPlayerIds = blast
+        .filter((event) => event.amount > 0)
+        .map((event) => event.targetPlayerId);
     }
 
     // Spawn pickup for crates
@@ -1522,6 +1532,9 @@ export class PhysicsWorld implements IPhysicsWorld {
     const t = CHASSIS_STATS[attacker.chassis].traits;
     if (t.ramBonusDamage <= 0) return;
     if (relSpeed < t.ramMinRelativeSpeed) return;
+    const key = `${attacker.id}>${target.id}`;
+    if ((this.ramCooldowns.get(key) ?? 0) > 0) return;
+    this.ramCooldowns.set(key, t.ramCooldownSeconds);
     const damage = t.ramBonusDamage * t.ramDamageMultiplier;
     const ev = this.dealDamage(target, damage, attacker.id, attacker.equippedWeapon);
     if (ev) damageEvents.push(ev);

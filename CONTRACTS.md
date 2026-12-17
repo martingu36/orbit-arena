@@ -36,6 +36,10 @@ import {
   MATCH_CONFIG,
   SCORING,
   sanitizePlayerInput,
+  ARENA_ROOM_NAME,
+  quickMatchRoomName,
+  parseRoomCode,
+  SERVER_BROADCASTS,
 } from "shared";
 ```
 
@@ -55,6 +59,7 @@ import {
 | `shared/src/balance/arena.ts` | Arena dimensions, destructible stats, content counts, pickup/drop rules, physics/damage baselines. |
 | `shared/src/balance/match.ts` | Mode rules, TDM teams, scoring table/events, match timing/config, tie-breaker order. |
 | `shared/src/network/input.ts` | `PlayerInput`, sanitization/normalization, sequence helpers. |
+| `shared/src/network/rooms.ts` | Room names, private room-code rules, mode/name parsing, rematch + server broadcast message names. |
 | `shared/src/network/state.ts` | Colyseus schemas: `GameState`, `PlayerState`, `ActivePowerUpState`, `ProjectileState`, `DestructibleState`, `PickupState`, `KillFeedEntryState`. |
 | `shared/src/interfaces/physics.ts` | `IPhysicsWorld` + physics event/snapshot types. |
 | `shared/src/index.ts` | Public barrel export. |
@@ -141,7 +146,7 @@ Gun Game sequence (`GUN_GAME_SEQUENCE`): `Pistol -> Shotgun -> Machine Gun -> La
 
 `SCORING` / `SCORE_EVENTS`: kill +100, assist +40, destructible-damage assist +20, kill-streak bonus +25 per consecutive kill, multiplier x2.
 
-`MATCH_CONFIG`: tickRate 20 (20-30 allowed), suddenDeath 30s, forfeitTimeout 10s (1v1), disconnectGrace 3s (>2 players), lastPlayerStandingTimeout 10s, respawnDelay 3s, maxKillFeedEntries 6, killFeedLifetime 3s.
+`MATCH_CONFIG`: tickRate 20 (20-30 allowed), warmup 3s, suddenDeath 30s, forfeitTimeout 10s (1v1), disconnectGrace 3s (>2 players), lastPlayerStandingTimeout 10s, respawnDelay 3s, maxKillFeedEntries 6, killFeedLifetime 3s.
 
 Tie-breaker: total score -> K/D/A (kills desc, deaths asc, assists desc) -> lastScoreTick (earlier wins) -> 30s Sudden Death.
 
@@ -151,10 +156,10 @@ Tie-breaker: total score -> K/D/A (kills desc, deaths asc, assists desc) -> last
 `roomId`, `mode`, `phase`, `tick`, `elapsedSeconds`, `timeRemainingSeconds`, `killLimit`, `scoreLimit`, `winnerId`, `winnerTeam`, `suddenDeath`, `players(map)`, `projectiles(map)`, `destructibles(map)`, `pickups(map)`, `killFeed(array)`.
 
 ### `PlayerState`
-Identity: `id`, `name`, `chassis`, `team`.
+Identity: `id`, `name` (sanitized, max 16 chars), `chassis`, `team`.
 Transform/combat: `x,y,vx,vy,aimAngle`, `health,maxHealth`, `shield,maxShield`, `isAlive`.
 Loadout: `equippedWeapon`, `weaponSockets(array<uint8>)`, `activeSocketIndex`, `fireCooldownSeconds`, `skillCooldownSeconds`, `weaponHeat`, `overheated`.
-Session/scoring: `lastProcessedInputSeq`, `kills,deaths,assists,score,killStreak,lastScoreTick`, `gunGameLevel`, `connected`.
+Session/scoring: `lastProcessedInputSeq`, `kills,deaths,assists,score,killStreak,lastScoreTick`, `gunGameLevel`, `connected`, `respawnTimerSeconds` (seconds until respawn while dead; 0 when alive).
 Effects/HUD: `activePowerUps(map<ActivePowerUpState>)`.
 
 ### `ActivePowerUpState`
@@ -181,6 +186,21 @@ Payload: `{ seq:uint32, moveX:-1..1, moveY:-1..1, aimAngle:radians, isFiring:boo
 
 Rules: sanitize untrusted payloads; clamp/normalize diagonal movement; wrap aim to `[0,2π)`; booleans must be `true`; ignore stale seq via 32-bit wrap-safe comparison (`shouldAcceptInput`). Clients send inputs only.
 
+## Room & Message Protocol (`shared/src/network/rooms.ts`)
+
+| Item | Value |
+| :--- | :--- |
+| Private room | `ARENA_ROOM_NAME` = `arena`; join options `{ name, chassis, mode, code, private: true }`. |
+| Quick match | `QUICK_MATCH_ROOM_NAMES[mode]` = `MATCH_CONFIG.quickMatchRoomPrefix` + `ffa` / `tdm` / `gungame` (`quickMatchRoomName(mode)`), filtered by `mode`. |
+| Private codes | `ROOM_CODE`: alphabet without 0/O/1/I, generated length 6, accepted 4-10 `[A-Z0-9]`. The code **is** the Colyseus `roomId`. `generateRoomCode()`, `normalizeRoomCode()`, `parseRoomCode()`. Creating a room with a code already in use is rejected. |
+| HTTP | `POST /rooms/private/:mode` creates a private room and returns `{ roomId, mode }`. |
+| Mode parsing | `parseGameMode()` accepts the numeric enum or `ffa`/`tdm`/`gungame`/`gun_game`/`gun-game`. |
+| Nickname | `PLAYER_NAME` max 16 chars, fallback `Orbiter`; `sanitizePlayerName()` strips control chars (client form and server both apply it). |
+| Client → server | `INPUT_MESSAGE` (`player-input`), `REMATCH_MESSAGE` (`rematch`), `qa-grant` (QA only). |
+| Server → client | `SERVER_BROADCASTS`: `lobby-warmup {seconds}`, `match-started`, `sudden-death`, `match-ended`, `rematch-ready {mode}`. Informational only; authoritative data is in state. |
+
+Disconnect semantics: a **consented** leave (close code 4000, e.g. Exit) is resolved immediately (1v1 forfeit / >2p item drop) with no reconnection window. Any other drop gets `forfeitTimeoutSeconds` (<=2 players) or `disconnectGracePeriodSeconds` (>2) to reconnect; the client SDK auto-reconnects (client lowers the SDK min-uptime to 1s so early drops are covered).
+
 ## QA Test Hooks (Phase 3)
 
 Gated by `ORBIT_QA_TEST_HOOKS=1`; absent in production.
@@ -190,6 +210,8 @@ Gated by `ORBIT_QA_TEST_HOOKS=1`; absent in production.
   - `weapon` updates the target's equipped weapon and all sockets.
   - `powerUp` applies a physics-authoritative power-up effect.
   - `damage` applies direct authoritative damage (capped at 200).
+
+Server env `ORBIT_REQUIRE_RAPIER=1` makes room creation fail if Rapier 2D cannot initialize instead of falling back to the simplified `BasicPhysicsWorld` (the fallback is always logged). The QA harness sets it; recommended for production.
 
 ## `IPhysicsWorld` Boundary
 
@@ -216,3 +238,4 @@ Events from `tick()`: `damageEvents`, `eliminations`, `destroyedDestructibles` (
 | Phase 1 | Initial Vertical Slice contracts. |
 | Phase 2 prep | Expanded to full spec: all 3 chassis traits, all 8 weapons (incl. heat), all 4 power-ups, arena/destructible/pickup/drop constants, FFA/TDM/GunGame rules + scoring + edge-case timers, additive schema fields for HUD/teams/power-ups/kill feed/pickups, physics interface pickup/drop events. |
 | Phase 3 integration | Added gated QA hooks (`testTimeRemainingSeconds`, `qa-grant`) and authoritative arena-content/HUD snapshot synchronization; no production input or Colyseus schema changes. |
+| Onboarding cleanup | Added `network/rooms.ts` (room names, room-code rules, mode/name parsing, message names) so server, client and QA bots share one definition; `MATCH_CONFIG.warmupSeconds`; documented `PlayerState.respawnTimerSeconds`; consented-leave and `ORBIT_REQUIRE_RAPIER` semantics. No Colyseus schema changes. |

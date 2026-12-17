@@ -1,8 +1,17 @@
 ﻿import { Server, matchMaker } from "@colyseus/core";
 import { env, exit, stderr, stdout } from "node:process";
-import { ALL_GAME_MODES, GameMode, MATCH_CONFIG } from "shared";
+import {
+  ALL_GAME_MODES,
+  ALL_ROOM_NAMES,
+  ARENA_ROOM_NAME,
+  GameMode,
+  MATCH_CONFIG,
+  QUICK_MATCH_ROOM_NAMES,
+  generateRoomCode,
+  parseGameMode,
+} from "shared";
 import { ArenaRoom } from "./rooms/ArenaRoom.js";
-import { QuickMatchRoom, makeRoomCode } from "./rooms/QuickMatchRoom.js";
+import { QuickMatchRoom } from "./rooms/QuickMatchRoom.js";
 
 const DEFAULT_PORT = 2567;
 const parsedPort = Number.parseInt(env["PORT"] ?? "", 10);
@@ -22,7 +31,7 @@ const gameServer = new Server({
     app.get("/", (_request, response) => {
       response.json({
         name: "Orbit Arena server",
-        rooms: ["arena", "quick_ffa", "quick_tdm", "quick_gungame"],
+        rooms: ALL_ROOM_NAMES,
         websocket: true,
       });
     });
@@ -30,10 +39,10 @@ const gameServer = new Server({
     // Private room creation endpoint (returns room code/id).
     app.post("/rooms/private/:mode", async (request, response) => {
       try {
-        const mode = parseModeParam(request.params["mode"]);
-        const room = await matchMaker.createRoom("arena", {
+        const mode = parseGameMode(request.params["mode"]) ?? GameMode.FFA;
+        const room = await matchMaker.createRoom(ARENA_ROOM_NAME, {
           mode,
-          code: makeRoomCode(),
+          code: generateRoomCode(),
           private: true,
         });
         response.json({ roomId: room.roomId, mode });
@@ -44,36 +53,16 @@ const gameServer = new Server({
   },
 });
 
-function parseModeParam(raw: string | undefined): GameMode {
-  switch ((raw ?? "").toLowerCase()) {
-    case "tdm":
-      return GameMode.TDM;
-    case "gungame":
-    case "gun_game":
-    case "gun-game":
-      return GameMode.GunGame;
-    case "ffa":
-    default:
-      return GameMode.FFA;
-  }
-}
-
 // Generic room (used for private/code joins with explicit mode option).
-gameServer.define("arena", ArenaRoom).enableRealtimeListing();
+gameServer.define(ARENA_ROOM_NAME, ArenaRoom).enableRealtimeListing();
 
 // Quick match rooms per mode (automatic matchmaking).
-gameServer
-  .define("quick_ffa", QuickMatchRoom)
-  .filterBy(["mode"])
-  .enableRealtimeListing();
-gameServer
-  .define("quick_tdm", QuickMatchRoom)
-  .filterBy(["mode"])
-  .enableRealtimeListing();
-gameServer
-  .define("quick_gungame", QuickMatchRoom)
-  .filterBy(["mode"])
-  .enableRealtimeListing();
+for (const mode of ALL_GAME_MODES) {
+  gameServer
+    .define(QUICK_MATCH_ROOM_NAMES[mode], QuickMatchRoom)
+    .filterBy(["mode"])
+    .enableRealtimeListing();
+}
 
 async function main(): Promise<void> {
   await gameServer.listen(port);

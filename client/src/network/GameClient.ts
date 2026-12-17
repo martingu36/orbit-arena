@@ -1,15 +1,23 @@
 import { Client } from "@colyseus/sdk";
 import {
+  ALL_SERVER_BROADCASTS,
+  ARENA_ROOM_NAME,
   DEFAULT_CHASSIS_ID,
   GameMode,
   GameState,
   INPUT_MESSAGE,
+  REMATCH_MESSAGE,
+  ROOM_CODE,
+  generateRoomCode,
+  parseRoomCode,
+  quickMatchRoomName,
   type ChassisId,
   type PlayerInput,
 } from "shared";
 import {
   DEFAULT_PLAYER_NAME,
   DEFAULT_SERVER_URL,
+  RECONNECT_MIN_UPTIME_MS,
 } from "./constants";
 
 export interface GameClientOptions {
@@ -17,7 +25,10 @@ export interface GameClientOptions {
   chassis?: ChassisId;
   /** Quick match mode. When set (and no roomCode/createPrivate), joins quick match room. */
   mode?: GameMode;
-  /** Existing private room code/id to join. */
+  /**
+   * Private room code: the room to join, or (with `createPrivate`) the code to
+   * create the room under. A fresh code is generated when absent/invalid.
+   */
   roomCode?: string;
   /** Create a new private room for mode. */
   createPrivate?: boolean;
@@ -32,34 +43,14 @@ export interface GameRoom {
   readonly roomId: string;
   readonly name?: string;
   readonly state: GameState;
+  /** SDK auto-reconnection settings (present on real SDK rooms). */
+  reconnection?: { minUptime: number };
   send(type: string, payload?: unknown): void;
   leave(consented?: boolean): unknown;
   onStateChange(callback: (state: GameState) => void): unknown;
   onLeave(callback: (code: number, reason?: string) => void): unknown;
   onError(callback: (code: number, message?: string) => void): unknown;
   onMessage(type: string, callback: (message: unknown) => void): unknown;
-}
-
-const SERVER_BROADCASTS = [
-  "match-started",
-  "match-ended",
-  "sudden-death",
-  "rematch-ready",
-  "rematch",
-];
-
-const ROOM_CODE_PATTERN = /^[A-Z0-9]{4,10}$/;
-
-function quickMatchRoomName(mode: GameMode): string {
-  switch (mode) {
-    case GameMode.TDM:
-      return "quick_tdm";
-    case GameMode.GunGame:
-      return "quick_gungame";
-    case GameMode.FFA:
-    default:
-      return "quick_ffa";
-  }
 }
 
 export class GameClient {
@@ -113,7 +104,6 @@ export class GameClient {
       ...options,
       mode: options.mode ?? GameMode.FFA,
       createPrivate: true,
-      roomCode: undefined,
     });
     return this.roomId;
   }
@@ -122,9 +112,11 @@ export class GameClient {
     roomCode: string,
     options: GameClientOptions = {},
   ): Promise<void> {
-    const code = this.normalizeRoomCode(roomCode);
+    const code = parseRoomCode(roomCode);
     if (!code) {
-      throw new Error("Room code must be 4-10 letters or numbers.");
+      throw new Error(
+        `Room code must be ${ROOM_CODE.minLength}-${ROOM_CODE.maxLength} letters or numbers.`,
+      );
     }
 
     await this.connect({
@@ -135,7 +127,7 @@ export class GameClient {
   }
 
   requestRematch(): void {
-    this.send("rematch");
+    this.send(REMATCH_MESSAGE);
   }
 
   private async joinRoom(options: GameClientOptions): Promise<GameRoom> {
@@ -145,20 +137,20 @@ export class GameClient {
       chassis: options.chassis ?? DEFAULT_CHASSIS_ID,
       mode,
     };
-    const roomCode = this.normalizeRoomCode(options.roomCode);
+    const roomCode = parseRoomCode(options.roomCode);
+
+    if (options.createPrivate) {
+      return (await this.client.create<GameState>(
+        ARENA_ROOM_NAME,
+        { ...payload, code: roomCode ?? generateRoomCode(), private: true },
+        GameState,
+      )) as unknown as GameRoom;
+    }
 
     if (roomCode) {
       return (await this.client.joinById<GameState>(
         roomCode,
         payload,
-        GameState,
-      )) as unknown as GameRoom;
-    }
-
-    if (options.createPrivate) {
-      return (await this.client.create<GameState>(
-        "arena",
-        { ...payload, code: this.generateRoomCode(), private: true },
         GameState,
       )) as unknown as GameRoom;
     }
@@ -169,23 +161,6 @@ export class GameClient {
       payload,
       GameState,
     )) as unknown as GameRoom;
-  }
-
-  private normalizeRoomCode(value: string | undefined): string | undefined {
-    if (!value) {
-      return undefined;
-    }
-    const normalized = value.trim().toUpperCase();
-    return ROOM_CODE_PATTERN.test(normalized) ? normalized : undefined;
-  }
-
-  private generateRoomCode(): string {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let out = "";
-    for (let i = 0; i < 6; i += 1) {
-      out += chars[Math.floor(Math.random() * chars.length)] ?? "A";
-    }
-    return out;
   }
 
   static fromRoom(room: GameRoom, endpoint?: string): GameClient {
@@ -261,6 +236,9 @@ export class GameClient {
   private bindRoom(room: GameRoom): void {
     this.room = room;
     this.inputSequence = 0;
+    if (room.reconnection) {
+      room.reconnection.minUptime = RECONNECT_MIN_UPTIME_MS;
+    }
 
     room.onStateChange((state) => {
       this.emitState(state);
@@ -279,7 +257,7 @@ export class GameClient {
       this.emitError(message ? `${code}: ${message}` : `${code}`);
     });
 
-    for (const type of SERVER_BROADCASTS) {
+    for (const type of ALL_SERVER_BROADCASTS) {
       room.onMessage(type, () => {
         /* authoritative state is read from room.state; broadcasts are informational */
       });

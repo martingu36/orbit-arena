@@ -1,5 +1,5 @@
-import { GameMode, type ChassisId, type GameState } from "shared";
-import { GameClient, type GameRoom } from "../network";
+import { GameMode, normalizeRoomCode, type ChassisId, type GameState } from "shared";
+import { DEFAULT_SERVER_URL, GameClient, type GameRoom } from "../network";
 
 export type SessionStatus = "idle" | "connecting" | "connected" | "error";
 
@@ -29,23 +29,6 @@ type SessionListener = (snapshot: SessionSnapshot) => void;
 
 interface OrbitRoomWindow {
   orbitRoom?: GameRoom | null;
-}
-
-const DEFAULT_SERVER_URL = "ws://localhost:2567";
-
-function resolveEndpoint(): string {
-  return import.meta.env.VITE_SERVER_URL || DEFAULT_SERVER_URL;
-}
-
-function normalizeRoomCode(value: string): string {
-  return value.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10);
-}
-
-export function createRoomCode(): string {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let out = "";
-  for (let i = 0; i < 5; i += 1) out += chars[Math.floor(Math.random() * chars.length)] ?? "A";
-  return out;
 }
 
 function describeError(error: unknown): string {
@@ -80,7 +63,7 @@ class GameSession {
       state: this.state,
       sessionId: this.sessionId,
       roomId: room?.roomId ?? "",
-      endpoint: resolveEndpoint(),
+      endpoint: DEFAULT_SERVER_URL,
       mode: this.activeMode,
       requestedRoomCode: this.requestedRoomCode,
     };
@@ -104,7 +87,7 @@ class GameSession {
     this.requestedRoomCode = normalizeRoomCode(options.roomCode ?? "");
     this.notify();
 
-    const client = new GameClient(resolveEndpoint());
+    const client = new GameClient(DEFAULT_SERVER_URL);
     this.client = client;
     this.intentionalLeave = false;
 
@@ -120,6 +103,7 @@ class GameSession {
           name: options.name,
           chassis: options.chassis,
           mode: options.mode,
+          roomCode: this.requestedRoomCode,
         });
         this.requestedRoomCode = client.roomId;
       } else {
@@ -178,7 +162,7 @@ class GameSession {
 
   requestRematch(): boolean {
     if (!this.client?.connected) return false;
-    this.client.send("rematch");
+    this.client.requestRematch();
     return true;
   }
 

@@ -1,12 +1,12 @@
-﻿import { Room } from "@colyseus/core";
+import { CloseCode, Room, matchMaker } from "@colyseus/core";
 import type { Client, Delayed } from "@colyseus/core";
 import {
   ActivePowerUpState,
   ALL_CHASSIS_IDS,
-  ALL_GAME_MODES,
   ARENA,
   CHASSIS_SOCKET_SLOTS,
   CHASSIS_STATS,
+  DEFAULT_CHASSIS_ID,
   GUN_GAME_SEQUENCE,
   GameMode,
   DestructibleState,
@@ -22,7 +22,12 @@ import {
   TDM_TEAMS,
   TeamId,
   isTeamMode,
+  parseGameMode,
+  parseRoomCode,
+  REMATCH_MESSAGE,
+  SERVER_BROADCASTS,
   sanitizePlayerInput,
+  sanitizePlayerName,
   shouldAcceptInput,
 } from "shared";
 import type {
@@ -102,7 +107,6 @@ interface SpawnPoint {
   readonly facingAngle: number;
 }
 
-const MAX_PLAYERS = 8;
 
 function spawnSlotCount(mode: GameMode): number {
   return MODE_RULES[mode].maxPlayers;
@@ -148,6 +152,11 @@ export class ArenaRoom extends Room<{ state: GameState }> {
 
     const roomCode = readRoomCode(options);
     if (roomCode !== null) {
+      // Codes double as roomId and are user-chosen on "Create room": refuse a
+      // duplicate instead of silently creating two rooms with the same id.
+      if (await matchMaker.getRoomById(roomCode)) {
+        throw new Error(`Room code ${roomCode} is already in use.`);
+      }
       this.roomId = roomCode;
       this.privateRoom = true;
       await this.setPrivate(true);
@@ -167,7 +176,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       this.handleInput(client, message);
     });
 
-    this.onMessage("rematch", (client) => {
+    this.onMessage(REMATCH_MESSAGE, (client) => {
       this.handleRematchRequest(client);
     });
 
@@ -254,7 +263,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     void this.syncMetadata();
   }
 
-  async onLeave(client: Client, _code?: number): Promise<void> {
+  async onLeave(client: Client, code?: number): Promise<void> {
     const player = this.state.players.get(client.sessionId);
     if (!player) {
       return;
@@ -283,52 +292,69 @@ export class ArenaRoom extends Room<{ state: GameState }> {
         ? MATCH_CONFIG.forfeitTimeoutSeconds
         : MATCH_CONFIG.disconnectGracePeriodSeconds;
 
+    // A consented leave (Exit button / tab close via `room.leave()`) will never
+    // reconnect: resolve it immediately instead of making rivals wait out the
+    // 10s forfeit / 3s grace window meant for dropped connections.
+    if (code === CloseCode.CONSENTED) {
+      this.dropDisconnectedPlayer(client.sessionId, participants);
+      return;
+    }
+
     try {
       await this.allowReconnection(client, reconnectSeconds);
-
-      const reconnected = this.state.players.get(client.sessionId);
-      if (reconnected) {
-        reconnected.connected = true;
-      }
-      this.cancelLonePlayerTimer();
-      void this.syncMetadata();
-      if (
-        this.physics.getPlayerSnapshot(client.sessionId) === undefined &&
-        (this.state.phase === MatchPhase.Active ||
-          this.state.phase === MatchPhase.SuddenDeath)
-      ) {
-        this.respawnIntoArena(client.sessionId);
-      }
     } catch {
-      const dropped = this.state.players.get(client.sessionId);
-      if (dropped) {
-        dropped.connected = false;
-        dropped.isAlive = false;
-        dropped.health = 0;
-        dropped.respawnTimerSeconds = 0;
-        (this.physics as ContentSnapshotProvider).dropPlayerItems?.(client.sessionId);
-        this.dropPlayerItems(dropped);
-        this.syncArenaContent();
-      }
-
-      this.physics.removePlayer(client.sessionId);
-      this.pendingInputs.delete(client.sessionId);
-
-      if (participants <= 2) {
-        const remaining = this.connectedPlayers();
-        const winner = remaining[0];
-        if (winner) {
-          this.endMatchByPlayer(winner.id);
-        } else {
-          this.state.phase = MatchPhase.Waiting;
-          void this.syncMetadata();
-        }
-        return;
-      }
-
-      this.scheduleLoneSideForfeit();
-      void this.syncMetadata();
+      this.dropDisconnectedPlayer(client.sessionId, participants);
+      return;
     }
+
+    const reconnected = this.state.players.get(client.sessionId);
+    if (reconnected) {
+      reconnected.connected = true;
+    }
+    this.cancelLonePlayerTimer();
+    void this.syncMetadata();
+    if (
+      this.physics.getPlayerSnapshot(client.sessionId) === undefined &&
+      (this.state.phase === MatchPhase.Active ||
+        this.state.phase === MatchPhase.SuddenDeath)
+    ) {
+      this.respawnIntoArena(client.sessionId);
+    }
+  }
+
+  /**
+   * Removes a mid-match player for good: drops their items, removes their body,
+   * and resolves 1v1 forfeit or schedules the last-side-standing timer.
+   * `participants` is the player count at the moment they left.
+   */
+  private dropDisconnectedPlayer(sessionId: string, participants: number): void {
+    const dropped = this.state.players.get(sessionId);
+    if (dropped) {
+      dropped.connected = false;
+      dropped.isAlive = false;
+      dropped.health = 0;
+      dropped.respawnTimerSeconds = 0;
+      (this.physics as ContentSnapshotProvider).dropPlayerItems?.(sessionId);
+      this.dropPlayerItems(dropped);
+      this.syncArenaContent();
+    }
+
+    this.physics.removePlayer(sessionId);
+    this.pendingInputs.delete(sessionId);
+
+    if (participants <= 2) {
+      const winner = this.connectedPlayers()[0];
+      if (winner) {
+        this.endMatchByPlayer(winner.id);
+      } else {
+        this.state.phase = MatchPhase.Waiting;
+        void this.syncMetadata();
+      }
+      return;
+    }
+
+    this.scheduleLoneSideForfeit();
+    void this.syncMetadata();
   }
 
   onDispose(): void {
@@ -452,7 +478,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       }
     }
 
-    this.broadcast("rematch-ready", { mode: this.state.mode });
+    this.broadcast(SERVER_BROADCASTS.rematchReady, { mode: this.state.mode });
     void this.syncMetadata();
     this.maybeStartFromLobby();
   }
@@ -795,14 +821,14 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     }
     this.state.phase = MatchPhase.Warmup;
     void this.syncMetadata();
-    this.broadcast("lobby-warmup", { seconds: 3 });
+    this.broadcast(SERVER_BROADCASTS.lobbyWarmup, { seconds: MATCH_CONFIG.warmupSeconds });
     this.cancelWarmup();
     this.warmupTimer = this.clock.setTimeout(() => {
       this.warmupTimer = null;
       if (this.state.phase === MatchPhase.Warmup) {
         this.startMatch();
       }
-    }, 3000);
+    }, MATCH_CONFIG.warmupSeconds * 1000);
   }
 
   private cancelWarmup(): void {
@@ -847,7 +873,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       this.respawnIntoArena(playerId);
     }
 
-    this.broadcast("match-started", {
+    this.broadcast(SERVER_BROADCASTS.matchStarted, {
       mode: this.state.mode,
       timeRemainingSeconds: this.state.timeRemainingSeconds,
       killLimit: this.state.killLimit,
@@ -904,7 +930,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     this.state.suddenDeath = true;
     this.state.timeRemainingSeconds = MODE_RULES[this.state.mode as GameMode].suddenDeathSeconds;
     void this.syncMetadata();
-    this.broadcast("sudden-death", {
+    this.broadcast(SERVER_BROADCASTS.suddenDeath, {
       timeRemainingSeconds: this.state.timeRemainingSeconds,
     });
   }
@@ -939,7 +965,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       score: p.score,
     }));
 
-    this.broadcast("match-ended", {
+    this.broadcast(SERVER_BROADCASTS.matchEnded, {
       winnerId,
       winnerName: winner?.name ?? "",
       winnerTeam: this.state.winnerTeam,
@@ -1165,37 +1191,22 @@ function spawnForSlot(slot: number, mode: GameMode): SpawnPoint {
 function parseJoinOptions(raw: unknown): JoinOptions {
   const options =
     typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
-  const name =
-    typeof options["name"] === "string"
-      ? options["name"].replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 24)
-      : "";
   const chassisValue = options["chassis"];
   const chassis =
     typeof chassisValue === "number" && ALL_CHASSIS_IDS.includes(chassisValue as ChassisId)
       ? (chassisValue as ChassisId)
-      : (ALL_CHASSIS_IDS[0] as ChassisId);
-  const requestedMode = parseRequestedMode(options);
+      : DEFAULT_CHASSIS_ID;
   return {
-    name: name.length > 0 ? name : "Orbiter",
+    name: sanitizePlayerName(options["name"]),
     chassis,
-    requestedMode,
+    requestedMode: parseRequestedMode(options),
     isPrivate: options["private"] === true,
   };
 }
 
 function parseRequestedMode(raw: unknown): GameMode | null {
   if (typeof raw !== "object" || raw === null) return null;
-  const v = (raw as Record<string, unknown>)["mode"];
-  if (typeof v === "number" && (ALL_GAME_MODES as readonly number[]).includes(v)) {
-    return v as GameMode;
-  }
-  if (typeof v === "string") {
-    const lower = v.toLowerCase();
-    if (lower === "ffa") return GameMode.FFA;
-    if (lower === "tdm") return GameMode.TDM;
-    if (lower === "gungame" || lower === "gun_game" || lower === "gun-game") return GameMode.GunGame;
-  }
-  return null;
+  return parseGameMode((raw as Record<string, unknown>)["mode"]);
 }
 
 function readQaTimeOverride(raw: unknown): number | null {
@@ -1210,10 +1221,5 @@ function readRoomCode(raw: unknown): string | null {
   if (typeof raw !== "object" || raw === null) {
     return null;
   }
-  const code = (raw as Record<string, unknown>)["code"];
-  if (typeof code !== "string") {
-    return null;
-  }
-  const normalized = code.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16);
-  return normalized.length > 0 ? normalized : null;
+  return parseRoomCode((raw as Record<string, unknown>)["code"]);
 }

@@ -6,10 +6,15 @@ import {
   ChassisId,
   GameMode,
   MODE_RULES,
+  PLAYER_NAME,
+  ROOM_CODE,
+  generateRoomCode,
+  normalizeRoomCode,
+  parseRoomCode,
   type PlayerState,
 } from "shared";
 import { clear, copyText, el } from "./dom";
-import { createRoomCode, session, type JoinOptions, type SessionSnapshot } from "./session";
+import { session, type JoinOptions, type SessionSnapshot } from "./session";
 
 export interface EntryView {
   element: HTMLElement;
@@ -105,7 +110,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   const nicknameLabel = el("label", "mb-2 block text-xs font-semibold uppercase tracking-[0.2em] text-slate-400", "Callsign");
   nicknameLabel.htmlFor = "orbit-nickname";
   const nickname = el("input", "w-full rounded-2xl border border-white/10 bg-void-950/70 px-4 py-3 text-base font-semibold text-white outline-none transition placeholder:text-slate-600 focus:border-ion-400/60 focus:ring-2 focus:ring-ion-400/20") as HTMLInputElement;
-  nickname.id = "orbit-nickname"; nickname.type = "text"; nickname.maxLength = 16; nickname.placeholder = "Enter your callsign";
+  nickname.id = "orbit-nickname"; nickname.type = "text"; nickname.maxLength = PLAYER_NAME.maxLength; nickname.placeholder = "Enter your callsign";
   nickname.value = readStoredNickname() || randomCallsign();
   nickname.spellcheck = false; nickname.autocomplete = "name";
   const nickField = el("div"); nickField.append(nicknameLabel, nickname);
@@ -200,7 +205,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   );
   const codeRow = el("div", "mt-3 flex gap-2");
   const roomCodeInput = el("input", "min-w-0 flex-1 rounded-xl border border-white/10 bg-void-950/70 px-3 py-2 font-mono text-sm uppercase tracking-[0.18em] text-white outline-none placeholder:text-slate-600 focus:border-ion-400/50") as HTMLInputElement;
-  roomCodeInput.placeholder = "ROOM CODE"; roomCodeInput.maxLength = 12;
+  roomCodeInput.placeholder = "ROOM CODE"; roomCodeInput.maxLength = ROOM_CODE.maxLength;
   const copyBtn = el("button", "rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[0.62rem] font-bold uppercase tracking-[0.14em] text-slate-300 hover:bg-white/10", "Copy") as HTMLButtonElement;
   copyBtn.type = "button";
   codeRow.append(roomCodeInput, copyBtn);
@@ -273,7 +278,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   }
 
   function syncPrivateUi(): void {
-    const code = roomCodeInput.value.trim().toUpperCase();
+    const code = normalizeRoomCode(roomCodeInput.value);
     joinCodeBtn.disabled = busy || code.length === 0;
     privateHint.textContent = code ? `Join code: ${code}` : "Create generates a shareable room code.";
   }
@@ -309,7 +314,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   }
 
   function normalizedName(): string {
-    const name = nickname.value.trim().slice(0, 16) || randomCallsign();
+    const name = nickname.value.trim().slice(0, PLAYER_NAME.maxLength) || randomCallsign();
     nickname.value = name;
     writeStoredNickname(name);
     return name;
@@ -318,13 +323,17 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   function submit(intent: JoinOptions["intent"]): void {
     if (busy) return;
     const name = normalizedName();
-    const code = roomCodeInput.value.trim().toUpperCase();
+    const code = normalizeRoomCode(roomCodeInput.value);
     if (intent === "join" && !code) {
       setError("Enter a room code to join a private room.");
       return;
     }
-    if (intent === "create" && !roomCodeInput.value.trim()) {
-      roomCodeInput.value = createRoomCode();
+    if (intent === "join" && !parseRoomCode(code)) {
+      setError(`Room codes are ${ROOM_CODE.minLength}-${ROOM_CODE.maxLength} letters or numbers.`);
+      return;
+    }
+    if (intent === "create" && !parseRoomCode(code)) {
+      roomCodeInput.value = generateRoomCode();
     }
     setError(null);
     onJoin({
@@ -332,7 +341,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
       chassis: selectedChassis,
       mode: selectedMode,
       intent,
-      roomCode: roomCodeInput.value.trim().toUpperCase(),
+      roomCode: normalizeRoomCode(roomCodeInput.value),
     });
   }
 
@@ -341,10 +350,10 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   quickBtn.addEventListener("click", () => submit("quick"));
   createBtn.addEventListener("click", () => submit("create"));
   joinCodeBtn.addEventListener("click", () => submit("join"));
-  roomCodeInput.addEventListener("input", () => { roomCodeInput.value = roomCodeInput.value.toUpperCase(); syncPrivateUi(); });
+  roomCodeInput.addEventListener("input", () => { roomCodeInput.value = normalizeRoomCode(roomCodeInput.value); syncPrivateUi(); });
   copyBtn.addEventListener("click", async () => {
     const code = roomCodeInput.value.trim();
-    if (!code) { roomCodeInput.value = createRoomCode(); syncPrivateUi(); }
+    if (!code) { roomCodeInput.value = generateRoomCode(); syncPrivateUi(); }
     const ok = await copyText(roomCodeInput.value.trim());
     privateHint.textContent = ok ? "Room code copied." : "Could not copy room code.";
   });

@@ -7,7 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "test": "node --import tsx --test src/physics/__tests__/physics-world.test.ts"
+    "test": "node --import tsx --test \"src/**/__tests__/*.test.ts\""
   },
   "keywords": [],
   "author": "",

@@ -35,11 +35,15 @@ mount.append(root);
 // `orbit:room` window event so the UI and scene layers stay independent.
 installRoomBridge();
 
+// Navigation flow (CONTEXT.md §6.1):
+// Landing → Mode → Waiting Lobby (Waiting/Warmup) → Match (Active/SuddenDeath)
+// → Results & Podium → Rematch (back to lobby) | Exit (back to landing).
 session.subscribe((snapshot) => {
   if (snapshot.status === "connecting") {
     entry.element.classList.remove("hidden");
     entry.setBusy(true);
     entry.setError(null);
+    entry.hideLobby();
     hud.setVisible(false);
     results.update(snapshot);
     return;
@@ -47,10 +51,19 @@ session.subscribe((snapshot) => {
 
   if (snapshot.status === "connected") {
     entry.setBusy(false);
-    entry.element.classList.add("hidden");
+    const phase = snapshot.state?.phase;
+    const inLobby = phase === MatchPhase.Waiting || phase === MatchPhase.Warmup;
+    const showingResults = phase === MatchPhase.Results;
+    const inMatch = phase === MatchPhase.Active || phase === MatchPhase.SuddenDeath;
 
-    const showingResults = snapshot.state?.phase === MatchPhase.Results;
-    hud.setVisible(!showingResults);
+    entry.element.classList.toggle("hidden", inMatch || showingResults);
+    if (inLobby) {
+      entry.showLobby(snapshot);
+    } else {
+      entry.hideLobby();
+    }
+
+    hud.setVisible(inMatch);
     hud.update(snapshot);
     results.update(snapshot);
     return;
@@ -58,6 +71,7 @@ session.subscribe((snapshot) => {
 
   entry.setBusy(false);
   entry.element.classList.remove("hidden");
+  entry.hideLobby();
   entry.setError(snapshot.status === "error" ? snapshot.error : null);
   hud.setVisible(false);
   results.update(snapshot);

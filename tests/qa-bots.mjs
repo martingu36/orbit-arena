@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { Client } from "@colyseus/sdk";
+import { Client, CloseCode } from "@colyseus/sdk";
 import {
   ALL_CHASSIS_IDS,
   ALL_POWER_UP_IDS,
@@ -17,6 +17,11 @@ import {
   MODE_RULES,
   PowerUpId,
   PickupKind,
+  ALL_SERVER_BROADCASTS,
+  ARENA_ROOM_NAME,
+  REMATCH_MESSAGE,
+  generateRoomCode,
+  quickMatchRoomName,
 } from "shared";
 
 const REPO_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -24,12 +29,6 @@ const SERVER_CLI = path.join(REPO_ROOT, "node_modules", "tsx", "dist", "cli.mjs"
 const SERVER_ENTRY = path.join(REPO_ROOT, "server", "src", "index.ts");
 const PORT = Number(process.env.QA_PORT ?? 25700);
 const ENDPOINT = `ws://localhost:${PORT}`;
-
-const ROOMS = {
-  [GameMode.FFA]: "quick_ffa",
-  [GameMode.TDM]: "quick_tdm",
-  [GameMode.GunGame]: "quick_gungame",
-};
 
 const checks = [];
 const telemetry = { timeToKillSamples: [], matchDurations: [] };
@@ -80,15 +79,7 @@ function destructiblesOf(room) {
 }
 
 function registerMessageHandlers(room) {
-  for (const type of [
-    "lobby-warmup",
-    "match-started",
-    "match-ended",
-    "sudden-death",
-    "rematch-ready",
-    "containment-hit",
-    "kill-feed",
-  ]) {
+  for (const type of ALL_SERVER_BROADCASTS) {
     room.onMessage(type, () => {});
   }
 }
@@ -186,15 +177,26 @@ class Bot {
     this.timer = null;
   }
 
+  /**
+   * `consented=false` simulates a dropped connection. SDK auto-reconnection is
+   * turned off first so the bot stays gone (use `drop()` to test reconnects).
+   */
   async leave(consented = true) {
     this.stop();
+    if (!consented) this.room.reconnection.enabled = false;
     await this.room.leave(consented);
+  }
+
+  /** Drops the socket without consent and lets the SDK reconnect on its own. */
+  drop() {
+    this.room.reconnection.minUptime = 0;
+    this.room.connection.close(CloseCode.MAY_TRY_RECONNECT);
   }
 }
 
 async function connectBot(index, mode, name, chassis = ChassisId.Standard, extraOptions = {}) {
   const client = new Client(ENDPOINT);
-  const room = await client.joinOrCreate(ROOMS[mode], {
+  const room = await client.joinOrCreate(quickMatchRoomName(mode), {
     name,
     chassis,
     mode,
@@ -231,6 +233,8 @@ async function startServer() {
     ...process.env,
     PORT: String(PORT),
     ORBIT_QA_TEST_HOOKS: "1",
+    // Fail loudly instead of silently testing the BasicPhysicsWorld fallback.
+    ORBIT_REQUIRE_RAPIER: "1",
   };
   const child = spawn(process.execPath, [SERVER_CLI, SERVER_ENTRY], {
     cwd: REPO_ROOT,
@@ -392,7 +396,7 @@ async function scenarioFfa() {
     );
     recordMatchDuration(bots[0].room);
 
-    bots[0].room.send("rematch", {});
+    bots[0].room.send(REMATCH_MESSAGE, {});
     await waitFor(
       "rematch leaves results",
       () => bots[0].room.state.phase !== MatchPhase.Results,
@@ -616,24 +620,125 @@ async function scenarioGunGame() {
 
 async function scenarioDisconnectForfeit() {
   const bots = [];
-  const started = Date.now();
   try {
     bots.push(await connectBot(0, GameMode.FFA, "Forfeit-Alpha"));
     bots.push(await connectBot(1, GameMode.FFA, "Forfeit-Bravo"));
     await waitActive(bots);
+    const droppedAt = Date.now();
     await bots[1].leave(false);
     await waitFor(
       "1v1 forfeit result",
       () => bots[0].room.state.phase === MatchPhase.Results,
-      16000,
+      (MATCH_CONFIG.forfeitTimeoutSeconds + 6) * 1000,
     );
-    const elapsed = (Date.now() - started) / 1000;
+    const elapsed = (Date.now() - droppedAt) / 1000;
     check(
       "Edge: 1v1 disconnect forfeit after grace",
       bots[0].room.state.winnerId === bots[0].room.sessionId &&
-        elapsed >= MATCH_CONFIG.forfeitTimeoutSeconds - 2 &&
-        elapsed <= MATCH_CONFIG.forfeitTimeoutSeconds + 8,
+        elapsed >= MATCH_CONFIG.forfeitTimeoutSeconds - 0.5 &&
+        elapsed <= MATCH_CONFIG.forfeitTimeoutSeconds + 3,
       `elapsed=${elapsed.toFixed(1)}s winner=${bots[0].room.state.winnerId}`,
+    );
+  } finally {
+    for (const bot of bots) {
+      try {
+        await bot.leave(true);
+      } catch {}
+    }
+  }
+}
+
+async function scenarioConsentedExit() {
+  const bots = [];
+  try {
+    const roomId = await createPrivateRoom("ffa");
+    bots.push(await connectBotById(roomId, 0, GameMode.FFA, "Exit-Alpha"));
+    bots.push(await connectBotById(roomId, 1, GameMode.FFA, "Exit-Bravo"));
+    await waitActive(bots);
+    const leftAt = Date.now();
+    await bots[1].leave(true);
+    await waitFor(
+      "1v1 consented-exit result",
+      () => bots[0].room.state.phase === MatchPhase.Results,
+      (MATCH_CONFIG.forfeitTimeoutSeconds + 6) * 1000,
+    );
+    const elapsed = (Date.now() - leftAt) / 1000;
+    check(
+      "Edge: 1v1 consented exit ends match immediately (no grace)",
+      bots[0].room.state.winnerId === bots[0].room.sessionId && elapsed < 2,
+      `elapsed=${elapsed.toFixed(1)}s winner=${bots[0].room.state.winnerId}`,
+    );
+  } finally {
+    for (const bot of bots) {
+      try {
+        await bot.leave(true);
+      } catch {}
+    }
+  }
+}
+
+async function scenarioPrivateCode() {
+  const rooms = [];
+  try {
+    const code = generateRoomCode();
+    const host = await new Client(ENDPOINT).create(ARENA_ROOM_NAME, {
+      name: "Code-Host",
+      mode: GameMode.FFA,
+      code,
+      private: true,
+    });
+    rooms.push(host);
+    check("Private: room is created under the requested code", host.roomId === code, `roomId=${host.roomId}`);
+
+    const guest = await new Client(ENDPOINT).joinById(code, { name: "Code-Guest", mode: GameMode.FFA });
+    rooms.push(guest);
+    check("Private: second client joins by code", guest.roomId === code);
+
+    let duplicateError = "";
+    try {
+      rooms.push(
+        await new Client(ENDPOINT).create(ARENA_ROOM_NAME, { name: "Code-Dupe", mode: GameMode.FFA, code, private: true }),
+      );
+    } catch (error) {
+      duplicateError = error?.message ?? String(error);
+    }
+    check("Private: duplicate code is rejected", duplicateError.length > 0, duplicateError);
+  } finally {
+    for (const room of rooms) {
+      try {
+        await room.leave(true);
+      } catch {}
+    }
+  }
+}
+
+async function scenarioReconnect() {
+  const bots = [];
+  try {
+    const roomId = await createPrivateRoom("ffa");
+    bots.push(await connectBotById(roomId, 0, GameMode.FFA, "Rejoin-Alpha"));
+    bots.push(await connectBotById(roomId, 1, GameMode.FFA, "Rejoin-Bravo"));
+    await waitActive(bots);
+    const dropper = bots[1];
+    const sessionId = dropper.room.sessionId;
+    // Drop right after the match starts (well inside the SDK's default 5s
+    // min-uptime) to cover the early-reconnect case the client now allows.
+    dropper.drop();
+    await waitFor(
+      "server notices the drop",
+      () => playerOf(bots[0].room, sessionId)?.connected === false,
+      5000,
+    );
+    await waitFor(
+      "SDK auto-reconnects within the forfeit window",
+      () => playerOf(bots[0].room, sessionId)?.connected === true,
+      MATCH_CONFIG.forfeitTimeoutSeconds * 1000,
+    );
+    check(
+      "Edge: dropped client reconnects with same session and match continues",
+      dropper.room.sessionId === sessionId &&
+        bots[0].room.state.phase === MatchPhase.Active,
+      `session=${dropper.room.sessionId} phase=${bots[0].room.state.phase}`,
     );
   } finally {
     for (const bot of bots) {
@@ -769,6 +874,9 @@ async function main() {
       ["TDM friendly fire / team score", scenarioTdm],
       ["Gun Game sequence", scenarioGunGame],
       ["1v1 forfeit", scenarioDisconnectForfeit],
+      ["1v1 consented exit", scenarioConsentedExit],
+      ["Reconnect", scenarioReconnect],
+      ["Private room code", scenarioPrivateCode],
       [">2p item drop", scenarioDisconnectItemDrop],
       ["Tie-breaker / Sudden Death", scenarioTieBreaker],
     ];

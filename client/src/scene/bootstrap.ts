@@ -1,8 +1,7 @@
-import { ChassisId } from "shared";
+import { ChassisId, GameMode, parseGameMode, parseRoomCode } from "shared";
 import { GameClient } from "../network/GameClient";
 import {
   DEFAULT_PLAYER_NAME,
-  DEFAULT_ROOM_NAME,
   DEFAULT_SERVER_URL,
 } from "../network/constants";
 import { GameScene } from "./GameScene";
@@ -63,10 +62,13 @@ export async function bootstrapGame(): Promise<void> {
   const client = new GameClient(endpoint);
   const scene = await GameScene.create({ host, client });
 
+  // ?mode=ffa|tdm|gungame picks the quick-match queue; ?room=CODE joins a private room.
+  const roomCode = parseRoomCode(params.get("room"));
   const options = {
     name: params.get("name") ?? DEFAULT_PLAYER_NAME,
     chassis: parseChassis(params),
-    roomName: params.get("room") ?? DEFAULT_ROOM_NAME,
+    mode: parseGameMode(params.get("mode")) ?? GameMode.FFA,
+    ...(roomCode ? { roomCode } : {}),
   };
 
   let attempts = 0;

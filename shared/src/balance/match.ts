@@ -85,6 +85,8 @@ export interface MatchConfig {
   readonly maxTickRate: number;
   readonly defaultMatchDurationSeconds: number;
   readonly suddenDeathSeconds: number;
+  /** Lobby warm-up countdown once the minimum player count is reached. */
+  readonly warmupSeconds: number;
   /** 1v1 disconnect forfeit timer. */
   readonly forfeitTimeoutSeconds: number;
   /** >2 players disconnect grace period before removing player. */
@@ -106,6 +108,7 @@ export const MATCH_CONFIG: MatchConfig = {
   maxTickRate: 30,
   defaultMatchDurationSeconds: 240,
   suddenDeathSeconds: 30,
+  warmupSeconds: 3,
   forfeitTimeoutSeconds: 10,
   disconnectGracePeriodSeconds: 3,
   lastPlayerStandingTimeoutSeconds: 10,

@@ -7,10 +7,10 @@
 // Usage: node tests/headless-ffa.mjs [ws://localhost:2567]
 
 import { Client } from "@colyseus/sdk";
+import { GameMode, INPUT_MESSAGE, MatchPhase, quickMatchRoomName } from "shared";
 
 const ENDPOINT = process.argv[2] || process.env.ORBIT_SERVER_URL || "ws://localhost:2567";
-const ROOM_NAME = "ffa";
-const MATCH_PHASE_ACTIVE = 2;
+const ROOM_NAME = quickMatchRoomName(GameMode.FFA);
 const TIMEOUT_MS = 15000;
 
 function log(...args) {
@@ -44,12 +44,12 @@ function playerOf(room, sessionId) {
   if (!players) return null;
   return typeof players.get === "function"
     ? players.get(sessionId)
-    : players[sessionId] ?? null;
+    : (players[sessionId] ?? null);
 }
 
 async function connect(name, chassis) {
   const client = new Client(ENDPOINT);
-  const room = await client.joinOrCreate(ROOM_NAME, { name, chassis });
+  const room = await client.joinOrCreate(ROOM_NAME, { name, chassis, mode: GameMode.FFA });
   log(`joined ${ROOM_NAME} as ${name} (session ${room.sessionId})`);
   return { client, room };
 }
@@ -61,7 +61,7 @@ try {
   first = await connect("HeadlessAlpha", 0);
 
   await waitFor(
-    () => playerOf(first.room, first.room.sessionId) !== null,
+    () => playerOf(first.room, first.room.sessionId) != null,
     "local player to appear in state",
   );
 
@@ -73,7 +73,7 @@ try {
   );
 
   await waitFor(
-    () => first.room.state?.phase === MATCH_PHASE_ACTIVE,
+    () => first.room.state?.phase === MatchPhase.Active,
     "match phase to become Active",
   );
   log("match is Active");
@@ -90,7 +90,7 @@ try {
   const beforeX = alphaBefore.x;
   const beforeY = alphaBefore.y;
 
-  first.room.send("player-input", {
+  first.room.send(INPUT_MESSAGE, {
     seq: 1,
     moveX: 1,
     moveY: 0,

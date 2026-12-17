@@ -408,7 +408,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     }
 
     this.state.phase = MatchPhase.Waiting;
-    this.state.tick = 0;
+    // `tick` stays monotonic: clients use it as the server timeline.
     this.state.elapsedSeconds = 0;
     this.state.winnerId = "";
     this.state.winnerTeam = TeamId.None;
@@ -785,6 +785,11 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     if (this.qaTimeRemainingOverride !== null) {
       this.state.timeRemainingSeconds = this.qaTimeRemainingOverride;
     }
+
+    // Rematches start on a fresh arena (crates/barrels rebuilt, pickups cleared).
+    this.physics.resetArenaContent();
+    this.syncArenaContent();
+    this.syncProjectiles();
 
     for (const [playerId, player] of this.state.players) {
       if (!player.connected) {

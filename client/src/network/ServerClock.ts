@@ -26,9 +26,10 @@ export class ServerClock {
     if (tick === this.lastTick) {
       return serverMs;
     }
+    const wentBackwards = tick < this.lastTick;
     this.lastTick = tick;
     const sample = localNowMs - serverMs;
-    if (this.offsetMs === null || sample < this.offsetMs) {
+    if (this.offsetMs === null || sample < this.offsetMs || wentBackwards) {
       this.offsetMs = sample;
     } else {
       this.offsetMs += (sample - this.offsetMs) * RISE_RATE;

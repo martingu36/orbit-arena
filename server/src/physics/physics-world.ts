@@ -653,6 +653,26 @@ export class PhysicsWorld implements IPhysicsWorld {
     }
   }
 
+  /**
+   * Restores the match-start arena: every crate/barrel rebuilt at its layout
+   * position, pickups and in-flight projectiles cleared. Pillars and the wall
+   * are permanent. Called at the start of every match (incl. rematches).
+   */
+  resetArenaContent(): void {
+    for (const destructible of this.destructibles.values()) {
+      if (destructible.body) this.world.removeRigidBody(destructible.body);
+    }
+    this.destructibles.clear();
+    this.pickups.clear();
+    this.projectiles.clear();
+    this.ramCooldowns.clear();
+    if (this.spawnContent) {
+      for (const placement of destructiblePlacements()) {
+        this.spawnDestructible(placement.kind, placement.x, placement.y);
+      }
+    }
+  }
+
   private spawnArenaContent(): void {
     // Shared layout: the client draws exactly these placements.
     for (const p of pillarPositions()) {

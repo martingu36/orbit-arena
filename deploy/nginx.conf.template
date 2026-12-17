@@ -1,0 +1,48 @@
+# Orbit Arena — installed by setup-vps.sh, which replaces __DOMAIN__ and
+# __API_DOMAIN__. certbot later adds the HTTPS (443) blocks and redirects.
+
+# Game client (static files built by Vite).
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __DOMAIN__;
+
+    root /opt/orbit-arena/client/dist;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+
+    # Vite assets have content hashes in their names: cache them aggressively.
+    location /assets/ {
+        expires 30d;
+        add_header Cache-Control "public, immutable";
+    }
+
+    # Always revalidate the entry page so new deploys are picked up.
+    location = /index.html {
+        add_header Cache-Control "no-cache";
+    }
+}
+
+# Game server (Colyseus HTTP matchmaking + WebSocket rooms).
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __API_DOMAIN__;
+
+    location / {
+        proxy_pass http://127.0.0.1:2567;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        # Matches can be long and quiet at the HTTP level: do not cut sockets.
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+}

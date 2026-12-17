@@ -8,6 +8,7 @@ import {
   isDiscreteFireWeapon,
   recoilVelocityDelta,
   resolveStaticArena,
+  resolveStaticCircle,
   settleIdleFireCooldown,
   speedMultiplierFor,
   steerVelocity,
@@ -25,6 +26,8 @@ export interface PredictionContext {
   readonly chassis: ChassisStats;
   readonly weapon: WeaponStats;
   readonly overdriveActive: boolean;
+  /** Extra static circles to collide with (live crates/barrels known to the client). */
+  readonly obstacles?: readonly { readonly x: number; readonly y: number; readonly radius: number }[];
 }
 
 export interface PredictionStepResult {
@@ -86,6 +89,11 @@ export function predictChassisStep(
   state.x += state.vx * dt;
   state.y += state.vy * dt;
   resolveStaticArena(state, chassis.radius);
+  if (context.obstacles) {
+    for (const obstacle of context.obstacles) {
+      resolveStaticCircle(state, chassis.radius, obstacle.x, obstacle.y, obstacle.radius);
+    }
+  }
 
   const capped = capVelocity(state, chassis, speedMultiplier);
   state.vx = capped.vx;

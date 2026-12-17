@@ -202,10 +202,11 @@ export class GameClient {
     this.room?.send(type, payload);
   }
 
-  sendInput(input: Omit<PlayerInput, "seq">): void {
+  /** Sends one input frame; returns its sequence number (0 when not connected). */
+  sendInput(input: Omit<PlayerInput, "seq">): number {
     const room = this.room;
     if (!room) {
-      return;
+      return 0;
     }
 
     this.inputSequence = (this.inputSequence + 1) >>> 0;
@@ -213,6 +214,7 @@ export class GameClient {
       ...input,
       seq: this.inputSequence,
     });
+    return this.inputSequence;
   }
 
   async leave(consented = true): Promise<void> {

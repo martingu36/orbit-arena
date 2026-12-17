@@ -4,11 +4,11 @@ import {
   ARENA,
   ARENA_CONTENT,
   INPUT_RATE_HZ,
-  MATCH_CONFIG,
   MatchPhase,
   clamp,
   normalizeAngle,
   pillarPositions,
+  WeaponId,
   type GameState,
 } from "shared";
 import type { GameClient } from "../network/GameClient";
@@ -22,6 +22,8 @@ import { ArenaView } from "./ArenaView";
 import { DestructibleView } from "./DestructibleView";
 import { FxSystem } from "./effects/Fx";
 import { SnapshotBuffer } from "./Interpolation";
+import { LocalPredictor, type Obstacle } from "../network/LocalPredictor";
+import { ServerClock } from "../network/ServerClock";
 import { OrbiterView } from "./OrbiterView";
 import { PickupView } from "./PickupView";
 import { ProjectileView } from "./ProjectileView";
@@ -31,7 +33,8 @@ import { COLORS, weaponColor } from "./palette";
 const CAMERA_LERP = 7;
 const CAMERA_CURSOR_OFFSET = 0.22;
 const CAMERA_MAX_OFFSET = 180;
-const PROJECTILE_DELAY_MS = Math.min(MATCH_CONFIG.interpolationDelayMs, 50);
+/** Remote projectiles are kept on screen until the render timeline reaches their last snapshot, at most this long. */
+const MAX_PROJECTILE_RETIRE_MS = 300;
 const TAU = Math.PI * 2;
 
 export interface GameSceneOptions {
@@ -59,7 +62,11 @@ export class GameScene {
   private readonly playerBuffers = new Map<string, SnapshotBuffer>();
   private readonly projectileViews = new Map<string, ProjectileView>();
   private readonly projectileBuffers = new Map<string, SnapshotBuffer>();
-  private readonly projectileMeta = new Map<string, { weapon: number; kind: number; radius: number }>();
+  private readonly projectileMeta = new Map<string, { weapon: number; kind: number; radius: number; ownerId: string; lastServerMs: number }>();
+  /** Remote projectiles that left the state but are still catching up on the delayed timeline. */
+  private readonly retiringProjectiles = new Map<string, number>();
+  private readonly clock = new ServerClock();
+  private readonly predictor = new LocalPredictor();
   private readonly destructibleViews = new Map<string, DestructibleView>();
   private readonly pickupViews = new Map<string, PickupView>();
   private readonly impactCooldowns = new Map<string, number>();
@@ -170,6 +177,8 @@ export class GameScene {
   destroy(): void {
     this.app.ticker.remove(this.handleTick);
     this.input.dispose();
+    this.predictor.reset();
+    this.clock.reset();
     this.removeAudioButton();
     for (const unsubscribe of this.unsubscribes) {
       unsubscribe();
@@ -261,7 +270,15 @@ export class GameScene {
     this.handleKillFeedAudio(state);
 
     const now = performance.now();
+    const serverMs = this.clock.observe(state.tick, now);
     const seenPlayers = new Set<string>();
+
+    // Live crates/barrels block the locally predicted robot too.
+    const obstacles: Obstacle[] = [];
+    state.destructibles.forEach((d) => {
+      if (d.isAlive) obstacles.push({ x: d.x, y: d.y, radius: d.radius });
+    });
+    this.predictor.setObstacles(obstacles);
 
     state.players.forEach((player, id) => {
       const isLocal = id === this.client.sessionId;
@@ -277,9 +294,15 @@ export class GameScene {
       view.container.zIndex = isLocal ? 20 : 10;
       view.sync(player, this.timeSeconds);
 
+      if (isLocal) {
+        this.predictor.reconcile(player);
+      }
+
       const prev = this.playerLastSeen.get(id);
+      // The local player's shots are shown instantly by the predictor.
+      const predictedShots = isLocal && this.predictor.active;
       if (prev) {
-        if (prev.fireCooldown <= 0.001 && player.fireCooldownSeconds > prev.fireCooldown + 0.01 && player.isAlive) {
+        if (!predictedShots && prev.fireCooldown <= 0.001 && player.fireCooldownSeconds > prev.fireCooldown + 0.01 && player.isAlive) {
           const pan = this.panFor(player.x);
           const strength = this.proximity(player.x, player.y);
           if (strength > 0.05) this.audio.playWeapon(player.equippedWeapon, pan);
@@ -311,7 +334,7 @@ export class GameScene {
       }
       buffer.push(
         { x: player.x, y: player.y, vx: player.vx, vy: player.vy, angle: player.aimAngle },
-        now,
+        serverMs,
       );
 
       seenPlayers.add(id);
@@ -336,7 +359,13 @@ export class GameScene {
         this.projectilesLayer.addChild(view.container);
       }
       view.sync(projectile);
-      this.projectileMeta.set(id, { weapon: projectile.weapon, kind: projectile.kind, radius: projectile.radius });
+      this.projectileMeta.set(id, {
+        weapon: projectile.weapon,
+        kind: projectile.kind,
+        radius: projectile.radius,
+        ownerId: projectile.ownerId,
+        lastServerMs: serverMs,
+      });
 
       let buffer = this.projectileBuffers.get(id);
       if (!buffer) {
@@ -351,25 +380,19 @@ export class GameScene {
           vy: projectile.vy,
           angle: Math.atan2(projectile.vy, projectile.vx),
         },
-        now,
+        serverMs,
       );
       seenProjectiles.add(id);
     });
 
-    for (const [id, view] of this.projectileViews) {
-      if (!seenProjectiles.has(id)) {
-        const meta = this.projectileMeta.get(id);
-        const last = this.projectileBuffers.get(id)?.last();
-        if (meta && last && (meta.weapon === 4 || meta.weapon === 5)) {
-          this.fx.spawnExplosion(last.x, last.y, weaponColor(meta.weapon), Math.max(18, meta.radius * 3.2));
-          this.shakeFromWorld(last.x, last.y, 8, 0.24);
-          if (this.proximity(last.x, last.y) > 0.03) this.audio.playExplosion(0.9, this.panFor(last.x));
-        }
-        view.destroy();
-        this.projectileViews.delete(id);
-        this.projectileBuffers.delete(id);
-        this.projectileMeta.delete(id);
-        this.impactCooldowns.delete(`projectile:${id}`);
+    for (const id of this.projectileViews.keys()) {
+      if (seenProjectiles.has(id) || this.retiringProjectiles.has(id)) continue;
+      const meta = this.projectileMeta.get(id);
+      if (meta && meta.ownerId !== this.client.sessionId) {
+        // Let the delayed timeline catch up so the shot visibly reaches its target.
+        this.retiringProjectiles.set(id, meta.lastServerMs);
+      } else {
+        this.retireProjectile(id);
       }
     }
 
@@ -446,6 +469,8 @@ export class GameScene {
   private update(deltaSeconds: number): void {
     this.timeSeconds += deltaSeconds;
     const now = performance.now();
+    const renderTime = this.clock.renderTime(now);
+    const serverNow = this.clock.serverNow(now);
     const pointer = this.input.getPointer();
     const localView = this.playerViews.get(this.client.sessionId);
 
@@ -468,14 +493,19 @@ export class GameScene {
       }
 
       const isLocal = id === this.client.sessionId;
-      const sample = isLocal
-        ? buffer.last()
-        : buffer.sample(now - MATCH_CONFIG.interpolationDelayMs);
+      const sample = isLocal ? buffer.last() : buffer.sample(renderTime);
       if (!sample) {
         continue;
       }
+      if (isLocal) {
+        const predicted = this.predictor.render(deltaSeconds);
+        if (predicted) {
+          sample.x = predicted.x;
+          sample.y = predicted.y;
+        }
+      }
 
-      view.applyPosition(sample.x, sample.y, deltaSeconds, isLocal);
+      view.applyPosition(sample.x, sample.y, deltaSeconds, false);
       view.setAim(isLocal ? localAim : sample.angle);
       view.animate(deltaSeconds);
       if (view.shouldEmitSmoke()) {
@@ -503,8 +533,9 @@ export class GameScene {
         continue;
       }
 
-      const sample =
-        buffer.sample(now - PROJECTILE_DELAY_MS) ?? buffer.last();
+      // Own shots live in the predicted present; others share their shooter's delayed timeline.
+      const owned = this.projectileMeta.get(id)?.ownerId === this.client.sessionId;
+      const sample = buffer.sample(owned ? serverNow : renderTime) ?? buffer.last();
       if (!sample) {
         continue;
       }
@@ -525,6 +556,12 @@ export class GameScene {
           120,
           true,
         );
+      }
+    }
+
+    for (const [id, untilServerMs] of this.retiringProjectiles) {
+      if (renderTime >= untilServerMs || serverNow - untilServerMs > MAX_PROJECTILE_RETIRE_MS) {
+        this.retireProjectile(id);
       }
     }
 
@@ -588,15 +625,52 @@ export class GameScene {
 
     while (this.inputAccumulator >= interval && sent < 4) {
       this.inputAccumulator -= interval;
-      this.client.sendInput({
-        moveX: this.input.getAxes().x,
-        moveY: this.input.getAxes().y,
+      const axes = this.input.getAxes();
+      const frame = {
+        moveX: axes.x,
+        moveY: axes.y,
         aimAngle,
         isFiring: this.input.isFiring,
         useSkill: this.input.isUsingSkill,
-      });
+      };
+      const seq = this.client.sendInput(frame);
+      const predicted = this.predictor.applyInput(seq, frame);
+      if (predicted?.fired) {
+        this.showLocalShot(aimAngle);
+      }
       sent += 1;
     }
+  }
+
+  /** Instant muzzle flash + sound for a locally predicted shot. */
+  private showLocalShot(aimAngle: number): void {
+    const view = this.playerViews.get(this.client.sessionId);
+    const player = this.client.getRoom()?.state.players.get(this.client.sessionId);
+    if (!view || !player) return;
+    this.audio.playWeapon(player.equippedWeapon, 0);
+    this.fx.spawnMuzzleFlash(
+      view.worldX + Math.cos(aimAngle) * view.chassisRadius * 0.95,
+      view.worldY + Math.sin(aimAngle) * view.chassisRadius * 0.95,
+      aimAngle,
+      weaponColor(player.equippedWeapon),
+    );
+  }
+
+  private retireProjectile(id: string): void {
+    const view = this.projectileViews.get(id);
+    const meta = this.projectileMeta.get(id);
+    const last = this.projectileBuffers.get(id)?.last();
+    if (meta && last && (meta.weapon === WeaponId.MissileLauncher || meta.weapon === WeaponId.GrenadeLauncher)) {
+      this.fx.spawnExplosion(last.x, last.y, weaponColor(meta.weapon), Math.max(18, meta.radius * 3.2));
+      this.shakeFromWorld(last.x, last.y, 8, 0.24);
+      if (this.proximity(last.x, last.y) > 0.03) this.audio.playExplosion(0.9, this.panFor(last.x));
+    }
+    view?.destroy();
+    this.projectileViews.delete(id);
+    this.projectileBuffers.delete(id);
+    this.projectileMeta.delete(id);
+    this.retiringProjectiles.delete(id);
+    this.impactCooldowns.delete(`projectile:${id}`);
   }
 
   private updateStatus(deltaSeconds: number): void {

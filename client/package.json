@@ -7,7 +7,8 @@
     "css": "node src/ui/scripts/build-tailwind.mjs",
     "dev": "npm run css && vite",
     "build": "npm run css && tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --import tsx --test \"src/**/__tests__/*.test.ts\""
   },
   "devDependencies": {
     "tailwindcss": "^4.3.5",

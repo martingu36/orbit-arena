@@ -46,25 +46,17 @@ test("heavy chassis knockback pushes a scout harder than the scout pushes back",
       facingAngle: Math.PI,
     });
 
+    // Both pilots drive head-on into each other at full throttle.
     let seq = 0;
-    for (let tick = 0; tick < 20; tick += 1) {
-      seq += 1;
-      world.queueInput("heavy", makeInput(seq, 1, 0, 0));
-      seq += 1;
-      world.queueInput("scout", makeInput(seq, -1, 0, Math.PI));
-      world.tick(TICK_SECONDS);
-    }
-
-    seq += 1;
-    world.queueInput("heavy", makeInput(seq, 0, 0, 0));
-    seq += 1;
-    world.queueInput("scout", makeInput(seq, 0, 0, Math.PI));
-
     let heavyVelocityX = 0;
     let scoutVelocityX = 0;
     let collided = false;
 
-    for (let tick = 0; tick < 200; tick += 1) {
+    for (let tick = 0; tick < 300; tick += 1) {
+      seq += 1;
+      world.queueInput("heavy", makeInput(seq, 1, 0, 0));
+      seq += 1;
+      world.queueInput("scout", makeInput(seq, -1, 0, Math.PI));
       world.tick(TICK_SECONDS);
       const heavy = world.getPlayerSnapshot("heavy");
       const scout = world.getPlayerSnapshot("scout");

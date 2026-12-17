@@ -10,5 +10,7 @@ export * from "./balance/match.js";
 export * from "./network/input.js";
 export * from "./network/state.js";
 export * from "./network/rooms.js";
+export * from "./sim/motion.js";
+export * from "./sim/predict.js";
 
 export type * from "./interfaces/physics.js";

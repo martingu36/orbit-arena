@@ -94,6 +94,12 @@ export const PHYSICS = {
   maxProjectiles: 256,
   barrelExplosionImpulse: 220,
   projectileWallBounceRestitution: 0.8,
+  /**
+   * Rapier `lengthUnit`: the typical object size in world units. Rapier's
+   * default (1, i.e. metres) silently caps linear velocity at 400 u/s and
+   * mis-scales contact tolerances in this pixel-unit world.
+   */
+  engineLengthUnit: 30,
 } as const;
 
 export const DAMAGE = {

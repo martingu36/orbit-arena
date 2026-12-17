@@ -18,6 +18,14 @@ import {
   PickupKind,
   DestructibleKind,
   PowerUpId,
+  capVelocity,
+  dashVelocityDelta,
+  fireIntervalSeconds,
+  recoilVelocityDelta,
+  settleIdleFireCooldown,
+  speedMultiplierFor,
+  steerVelocity,
+  tickFireCooldown,
   destructiblePlacements,
   pillarPositions,
   shouldAcceptInput,
@@ -236,6 +244,7 @@ export class PhysicsWorld implements IPhysicsWorld {
     this.spawnContent = options?.spawnContent !== false;
     this.world = new RAPIER.World({ x: 0, y: PHYSICS.gravity });
     this.world.numSolverIterations = PHYSICS.maxCollisionIterations;
+    this.world.lengthUnit = PHYSICS.engineLengthUnit;
     this.createContainmentWall();
     if (this.spawnContent) {
       this.spawnArenaContent();
@@ -260,11 +269,11 @@ export class PhysicsWorld implements IPhysicsWorld {
     }
 
     const stats = CHASSIS_STATS[spawn.chassis];
-    const damping = -Math.log(PHYSICS.linearDampingPerSecond);
     const body = this.world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(spawn.x, spawn.y)
-        .setLinearDamping(damping)
+        // Drag is applied by the shared movement model, not by Rapier.
+        .setLinearDamping(0)
         .setCcdEnabled(true)
         .lockRotations()
         .setCanSleep(false),
@@ -555,7 +564,7 @@ export class PhysicsWorld implements IPhysicsWorld {
     return Array.from(this.players.values(), (player) => ({
       id: player.id,
       activeSocketIndex: player.activeSocketIndex,
-      fireCooldownSeconds: player.fireCooldownSeconds,
+      fireCooldownSeconds: Math.max(0, player.fireCooldownSeconds),
       skillCooldownSeconds: player.skillCooldownSeconds,
       weaponHeat: player.weaponHeat,
       overheated: player.overheated,
@@ -692,9 +701,7 @@ export class PhysicsWorld implements IPhysicsWorld {
     });
   }
   private tickPlayerTimers(player: PlayerRecord, dt: number): void {
-    if (player.fireCooldownSeconds > 0) {
-      player.fireCooldownSeconds = Math.max(0, player.fireCooldownSeconds - dt);
-    }
+    player.fireCooldownSeconds = tickFireCooldown(player.fireCooldownSeconds, dt);
     if (player.skillCooldownSeconds > 0) {
       player.skillCooldownSeconds = Math.max(0, player.skillCooldownSeconds - dt);
     }
@@ -728,28 +735,14 @@ export class PhysicsWorld implements IPhysicsWorld {
   }
 
   private getSpeedMultiplier(player: PlayerRecord): number {
-    return this.hasEffect(player, PowerUpId.Overdrive)
-      ? POWER_UP_STATS[PowerUpId.Overdrive].speedMultiplier
-      : 1;
-  }
-
-  private getFireRateMultiplier(player: PlayerRecord): number {
-    return this.hasEffect(player, PowerUpId.Overdrive)
-      ? POWER_UP_STATS[PowerUpId.Overdrive].fireRateMultiplier
-      : 1;
+    return speedMultiplierFor(this.hasEffect(player, PowerUpId.Overdrive));
   }
 
   private applyPlayerInput(player: PlayerRecord, dt: number, damageEvents: DamageEvent[]): void {
     const input = player.input;
-    const weapon = WEAPON_STATS[player.equippedWeapon];
     const stats = CHASSIS_STATS[player.chassis];
 
-    // heat cooldown if not actively firing a laser (applied before firing logic)
-    const firingLaser = input !== null && input.isFiring && weapon.id === WeaponId.LaserCannon && !player.overheated;
-    if (!firingLaser && weapon.maxHeat > 0) {
-      // cool the current weapon's heat generically when not firing it
-    }
-    // Always cool heat passively when not firing any laser
+    // Laser heat bleeds off whenever the laser is not being fired (or is locked out).
     if (!(input?.isFiring && player.equippedWeapon === WeaponId.LaserCannon) || player.overheated) {
       if (player.weaponHeat > 0) {
         const coolRate = WEAPON_STATS[WeaponId.LaserCannon].heatCooldownPerSecond;
@@ -759,6 +752,22 @@ export class PhysicsWorld implements IPhysicsWorld {
         }
       }
     }
+
+    // Shared movement model (see shared/sim/motion.ts). Runs even without
+    // input so an idle chassis coasts to a stop; the client predictor runs the
+    // exact same steps, in the same order, for the local player.
+    const moveX = input?.moveX ?? 0;
+    const moveY = input?.moveY ?? 0;
+    const current = player.body.linvel();
+    const steered = steerVelocity(
+      { vx: current.x, vy: current.y },
+      moveX,
+      moveY,
+      stats,
+      this.getSpeedMultiplier(player),
+      dt,
+    );
+    player.body.setLinvel({ x: steered.vx, y: steered.vy }, true);
 
     if (input === null) {
       return;
@@ -771,32 +780,14 @@ export class PhysicsWorld implements IPhysicsWorld {
       player.lastMoveDir = { x: input.moveX / moveLen, y: input.moveY / moveLen };
     }
 
-    // Scout dash on useSkill
     if (input.useSkill) {
-      this.tryUseSkill(player);
+      this.tryUseSkill(player, input);
     }
 
-    if (input.moveX !== 0 || input.moveY !== 0) {
-      const dashBoost = player.dashTimeRemaining > 0 ? 1.6 : 1;
-      const accel = stats.acceleration * this.getSpeedMultiplier(player) * dashBoost;
-      const impulse = stats.mass * accel * dt;
-      player.body.applyImpulse({ x: input.moveX * impulse, y: input.moveY * impulse }, true);
-    }
-
-    // Dash applies extra velocity along last move dir while active
-    if (player.dashTimeRemaining > 0) {
-      const dashExtra = stats.acceleration * 0.6 * dt;
-      player.body.applyImpulse(
-        { x: player.lastMoveDir.x * dashExtra * stats.mass, y: player.lastMoveDir.y * dashExtra * stats.mass },
-        true,
-      );
-    }
-
-    // Firing
     if (input.isFiring) {
       this.tryFire(player, damageEvents, dt);
     } else {
-      // Laser stops firing -> allow cooldown (already handled above)
+      player.fireCooldownSeconds = settleIdleFireCooldown(player.fireCooldownSeconds);
     }
 
     // Circular saw contact damage (always active while equipped, regardless of isFiring)
@@ -805,28 +796,35 @@ export class PhysicsWorld implements IPhysicsWorld {
     }
   }
 
-  private tryUseSkill(player: PlayerRecord): void {
-    if (player.chassis !== ("Scout" as unknown) && CHASSIS_STATS[player.chassis].id !== 1 /* Scout */) {
-      // allow only scout; compare by enum value
-    }
+  /** Scout dash: an instant Δv toward the steering (or aim) direction. */
+  private tryUseSkill(player: PlayerRecord, input: PlayerInput): void {
     const stats = CHASSIS_STATS[player.chassis];
     if (stats.traits.dashImpulse <= 0) return;
     if (player.skillCooldownSeconds > 0) return;
-    const dir = player.lastMoveDir;
-    const impulse = stats.traits.dashImpulse * stats.mass;
-    player.body.applyImpulse({ x: dir.x * impulse, y: dir.y * impulse }, true);
+    const delta = dashVelocityDelta(stats, input.moveX, input.moveY, input.aimAngle);
+    this.addVelocity(player, delta.vx, delta.vy);
     player.skillCooldownSeconds = stats.traits.dashCooldownSeconds;
     player.dashTimeRemaining = stats.traits.dashDurationSeconds;
   }
 
+  private addVelocity(player: PlayerRecord, dvx: number, dvy: number): void {
+    const v = player.body.linvel();
+    player.body.setLinvel({ x: v.x + dvx, y: v.y + dvy }, true);
+  }
+
+  /**
+   * Post-step safety cap only. Above-max-speed motion from knockback, recoil
+   * and dashes is intentional and decays through the movement model.
+   */
   private clampPlayerSpeed(player: PlayerRecord): void {
-    const stats = CHASSIS_STATS[player.chassis];
-    const maxSpeed = stats.maxSpeed * this.getSpeedMultiplier(player) * (player.dashTimeRemaining > 0 ? 1.5 : 1);
-    const velocity = player.body.linvel();
-    const speed = Math.hypot(velocity.x, velocity.y);
-    if (speed > maxSpeed && speed > 0) {
-      const scale = maxSpeed / speed;
-      player.body.setLinvel({ x: velocity.x * scale, y: velocity.y * scale }, true);
+    const v = player.body.linvel();
+    const capped = capVelocity(
+      { vx: v.x, vy: v.y },
+      CHASSIS_STATS[player.chassis],
+      this.getSpeedMultiplier(player),
+    );
+    if (capped.vx !== v.x || capped.vy !== v.y) {
+      player.body.setLinvel({ x: capped.vx, y: capped.vy }, true);
     }
   }
   private tryFire(player: PlayerRecord, damageEvents: DamageEvent[], dt: number): void {
@@ -852,8 +850,6 @@ export class PhysicsWorld implements IPhysicsWorld {
 
     const position = player.body.translation();
     const stats = CHASSIS_STATS[player.chassis];
-    const aimX = Math.cos(player.aimAngle);
-    const aimY = Math.sin(player.aimAngle);
 
     for (let pellet = 0; pellet < weapon.pellets; pellet += 1) {
       const shotAngle = player.aimAngle + this.nextSpread(weapon.spreadRadians);
@@ -882,13 +878,11 @@ export class PhysicsWorld implements IPhysicsWorld {
       });
     }
 
-    const recoil = RECOIL_IMPULSE[weapon.recoil];
-    if (recoil > 0) {
-      player.body.applyImpulse({ x: -aimX * recoil, y: -aimY * recoil }, true);
-    }
+    const recoil = recoilVelocityDelta(weapon, stats, player.aimAngle);
+    this.addVelocity(player, recoil.vx, recoil.vy);
 
-    const fireRate = weapon.fireRate * this.getFireRateMultiplier(player);
-    player.fireCooldownSeconds = fireRate > 0 ? 1 / fireRate : 0.1;
+    // `+=` keeps the sub-tick remainder (see tickFireCooldown).
+    player.fireCooldownSeconds += fireIntervalSeconds(weapon, this.hasEffect(player, PowerUpId.Overdrive));
   }
 
   private fireLaser(player: PlayerRecord, weapon: WeaponStats, damageEvents: DamageEvent[], dt: number): void {

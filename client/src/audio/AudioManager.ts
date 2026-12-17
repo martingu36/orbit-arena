@@ -349,6 +349,12 @@ export class AudioManager {
     this.tone({ freq: 780, freqEnd: 1560, duration: 0.12, type: "triangle", gain: 0.07, pan, delay: 0.05 });
   }
 
+  /** Hit-confirm tick for the attacker; brighter on a kill. */
+  playHitConfirm(fatal = false): void {
+    if (!this.canPlay("hit_confirm", 45)) return;
+    this.tone({ freq: fatal ? 1400 : 1900, freqEnd: fatal ? 900 : 1500, duration: 0.045, type: "square", gain: 0.035 });
+  }
+
   playKill(pan = 0): void {
     if (!this.canPlay("kill", 60)) return;
     this.tone({ freq: 660, freqEnd: 1320, duration: 0.08, type: "triangle", gain: 0.1, pan });

@@ -21,6 +21,7 @@ import {
   ALL_SERVER_BROADCASTS,
   ARENA_ROOM_NAME,
   REMATCH_MESSAGE,
+  SERVER_MESSAGES,
   generateRoomCode,
   quickMatchRoomName,
 } from "shared";
@@ -83,6 +84,10 @@ function registerMessageHandlers(room) {
   for (const type of ALL_SERVER_BROADCASTS) {
     room.onMessage(type, () => {});
   }
+  room.hitConfirms = [];
+  room.onMessage(SERVER_MESSAGES.hitConfirm, (message) => {
+    for (const hit of message?.hits ?? []) room.hitConfirms.push(hit);
+  });
 }
 
 class Bot {
@@ -348,6 +353,15 @@ async function scenarioFfa() {
       30000,
     );
     check("FFA: kills, streaks and score synced", true, `totalScore=${playersOf(bots[0].room).reduce((sum, { p }) => sum + p.score, 0)}`);
+    const confirms = bots.flatMap((bot) => bot.room.hitConfirms);
+    const ownIds = new Set(bots.map((bot) => bot.room.sessionId));
+    check(
+      "FFA: attackers receive hit confirms (damage + kills)",
+      confirms.length > 0 &&
+        confirms.some((hit) => hit.fatal) &&
+        confirms.every((hit) => ownIds.has(hit.targetId) && hit.amount >= 0),
+      `hits=${confirms.length} fatal=${confirms.filter((hit) => hit.fatal).length}`,
+    );
 
     await waitFor(
       "FFA destructibles and pickups synchronized",
@@ -733,13 +747,23 @@ async function scenarioServerBots() {
     await waitFor("bot match active", () => room.state.phase === MatchPhase.Active, (MATCH_CONFIG.warmupSeconds + 3) * 1000);
     check("Bots: match starts without a second human", true);
 
-    const start = new Map(botsOf().map(({ id, p }) => [id, { x: p.x, y: p.y }]));
-    await sleep(2000);
-    const moved = botsOf().filter(({ id, p }) => {
-      const s = start.get(id);
-      return s && Math.hypot(p.x - s.x, p.y - s.y) > 60;
-    });
-    check("Bots: bots move around the arena", moved.length === botsOf().length, `moved=${moved.length}/${botsOf().length}`);
+    // Mean speed, not net displacement: dueling bots juke back and forth.
+    const speeds = new Map();
+    for (let i = 0; i < 20; i += 1) {
+      await sleep(100);
+      for (const { id, p } of botsOf()) {
+        if (!p.isAlive) continue;
+        const list = speeds.get(id) ?? [];
+        list.push(Math.hypot(p.vx, p.vy));
+        speeds.set(id, list);
+      }
+    }
+    const means = [...speeds.values()].map((list) => list.reduce((x, y) => x + y, 0) / list.length);
+    check(
+      "Bots: bots move around the arena",
+      means.length > 0 && means.every((mean) => mean > 60),
+      `mean speeds=${means.map((m) => m.toFixed(0)).join(",")}`,
+    );
 
     const botKills = () => botsOf().reduce((sum, { p }) => sum + p.kills, 0);
     await waitFor("a bot scores a kill", () => botKills() > 0, 30000, 200);

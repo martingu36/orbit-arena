@@ -147,6 +147,15 @@ export class GameScene {
       client.onError((message) => {
         this.setStatus(`LINK ERROR: ${message}`, 8);
       }),
+      client.onHit((message) => {
+        for (const hit of message.hits) {
+          const view = this.playerViews.get(hit.targetId);
+          if (!view) continue;
+          this.fx.spawnHitMarker(view.worldX, view.worldY, hit.fatal);
+          if (hit.amount > 0) this.fx.spawnDamageNumber(view.worldX, view.worldY, hit.amount, hit.fatal);
+          this.audio.playHitConfirm(hit.fatal);
+        }
+      }),
     );
 
     this.app.ticker.add(this.handleTick);

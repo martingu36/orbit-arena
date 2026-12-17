@@ -115,3 +115,20 @@ export const SERVER_BROADCASTS = {
 } as const;
 
 export const ALL_SERVER_BROADCASTS: readonly string[] = Object.values(SERVER_BROADCASTS);
+
+/** Server → single client messages (not broadcast). */
+export const SERVER_MESSAGES = {
+  /** Sent to an attacker once per tick in which they dealt damage. */
+  hitConfirm: "hit-confirm",
+} as const;
+
+export interface HitConfirmEntry {
+  readonly targetId: string;
+  /** Health + shield removed this tick (rounded). */
+  readonly amount: number;
+  readonly fatal: boolean;
+}
+
+export interface HitConfirmMessage {
+  readonly hits: readonly HitConfirmEntry[];
+}

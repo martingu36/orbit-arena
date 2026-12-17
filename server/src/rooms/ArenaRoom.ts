@@ -28,6 +28,7 @@ import {
   parseRoomCode,
   REMATCH_MESSAGE,
   SERVER_BROADCASTS,
+  SERVER_MESSAGES,
   sanitizePlayerInput,
   sanitizePlayerName,
   spawnPoints,
@@ -35,6 +36,7 @@ import {
 } from "shared";
 import type {
   ChassisId,
+  HitConfirmEntry,
   SpawnPoint,
 
   PhysicsPlayerSnapshot,
@@ -504,6 +506,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
     }
 
     const result = this.physics.tick(deltaSeconds);
+    this.sendHitConfirms(result.damageEvents);
     this.processPhysicsResult(result);
 
     this.syncPlayersFromPhysics();
@@ -538,6 +541,32 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       if (!input) continue;
       this.physics.queueInput(playerId, input);
       player.lastProcessedInputSeq = input.seq;
+    }
+  }
+
+  /** Hit markers / damage numbers: each attacker learns what their shots did. */
+  private sendHitConfirms(events: ReturnType<PhysicsWorld["tick"]>["damageEvents"]): void {
+    if (events.length === 0) return;
+    const byAttacker = new Map<string, Map<string, { amount: number; fatal: boolean }>>();
+    for (const event of events) {
+      const source = event.sourcePlayerId;
+      if (!source || source === event.targetPlayerId) continue;
+      if (this.bots.has(source)) continue;
+      let hits = byAttacker.get(source);
+      if (!hits) byAttacker.set(source, (hits = new Map()));
+      const hit = hits.get(event.targetPlayerId) ?? { amount: 0, fatal: false };
+      hit.amount += event.amount;
+      hit.fatal ||= event.fatal;
+      hits.set(event.targetPlayerId, hit);
+    }
+    for (const [attackerId, hits] of byAttacker) {
+      const client = this.clients.getById(attackerId);
+      if (!client) continue;
+      const entries: HitConfirmEntry[] = [];
+      for (const [targetId, hit] of hits) {
+        entries.push({ targetId, amount: Math.round(hit.amount), fatal: hit.fatal });
+      }
+      client.send(SERVER_MESSAGES.hitConfirm, { hits: entries });
     }
   }
 

@@ -1,7 +1,7 @@
-﻿import { Container, Graphics } from "pixi.js";
+﻿import { Container, Graphics, Text } from "pixi.js";
 
 type Particle = {
-  g: Graphics;
+  g: Container;
   vx: number;
   vy: number;
   life: number;
@@ -105,7 +105,7 @@ export class FxSystem {
     }
   }
 
-  private pushParticle(g: Graphics, opts: Omit<Particle, "g">): void {
+  private pushParticle(g: Container, opts: Omit<Particle, "g">): void {
     this.particlesLayer.addChild(g);
     this.particles.push({ g, ...opts });
     // cap
@@ -285,6 +285,47 @@ export class FxSystem {
       shrink: false,
       blendAdd: false,
     });
+  }
+
+  /** Floating damage number above a target the local player hit. */
+  spawnDamageNumber(x: number, y: number, amount: number, fatal: boolean): void {
+    const text = new Text({
+      text: String(amount),
+      style: {
+        fontFamily: "Inter, system-ui, sans-serif",
+        fontSize: fatal ? 22 : 15 + Math.min(7, amount / 10),
+        fontWeight: "900",
+        fill: fatal ? 0xffd166 : 0xffffff,
+        stroke: { color: 0x0b1020, width: 4 },
+      },
+    });
+    text.anchor.set(0.5);
+    text.position.set(x + (Math.random() * 2 - 1) * 14, y - 26);
+    this.pushParticle(text, {
+      vx: (Math.random() * 2 - 1) * 30,
+      vy: -95,
+      life: fatal ? 0.9 : 0.65,
+      maxLife: fatal ? 0.9 : 0.65,
+      drag: 0.92,
+      spin: 0,
+      gravity: 0,
+      shrink: false,
+      blendAdd: false,
+    });
+  }
+
+  /** Hit-confirm cross drawn on the target. */
+  spawnHitMarker(x: number, y: number, fatal: boolean): void {
+    const g = new Graphics();
+    const r0 = 9;
+    const r1 = fatal ? 20 : 15;
+    for (const a of [Math.PI / 4, (3 * Math.PI) / 4, (5 * Math.PI) / 4, (7 * Math.PI) / 4]) {
+      g.moveTo(Math.cos(a) * r0, Math.sin(a) * r0).lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+    }
+    g.stroke({ width: fatal ? 3.5 : 2.5, color: fatal ? 0xff5d5d : 0xffffff, alpha: 0.95 });
+    g.position.set(x, y);
+    this.flashLayer.addChild(g);
+    this.particles.push({ g, vx: 0, vy: 0, life: 0.18, maxLife: 0.18, drag: 1, spin: 0, gravity: 0, shrink: false, blendAdd: true });
   }
 
   spawnHitPulse(x: number, y: number, color: number, radius: number): void {

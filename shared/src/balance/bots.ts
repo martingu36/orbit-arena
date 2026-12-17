@@ -43,11 +43,18 @@ export interface BotConfig {
   readonly pickupSeekRadius: number;
   /** Seconds ahead an incoming projectile is checked for a dodge. */
   readonly dodgeHorizonSeconds: number;
+  /** A dodge commits the strafe direction for at least this long. */
+  readonly dodgeCommitSeconds: number;
   /** Laser: stop firing at this heat fraction, resume below the second one. */
   readonly laserHeatStopFraction: number;
   readonly laserHeatResumeFraction: number;
   /** Shoot a plasma barrel when an enemy stands within this fraction of its blast radius. */
   readonly barrelBaitFraction: number;
+  /** Moving less than `stuckDistance` for `stuckSeconds` while trying to move = stuck. */
+  readonly stuckDistance: number;
+  readonly stuckSeconds: number;
+  /** Length of the escape run once stuck. */
+  readonly escapeSeconds: number;
   /** Arrival distance for wander/pickup destinations. */
   readonly arriveDistance: number;
   /** Wander destinations are picked inside this radius. */
@@ -74,9 +81,13 @@ export const BOT_CONFIG: BotConfig = {
   retreatHealthFraction: 0.3,
   pickupSeekRadius: 520,
   dodgeHorizonSeconds: 0.45,
+  dodgeCommitSeconds: 0.35,
   laserHeatStopFraction: 0.85,
   laserHeatResumeFraction: 0.35,
   barrelBaitFraction: 0.7,
+  stuckDistance: 30,
+  stuckSeconds: 0.6,
+  escapeSeconds: 0.5,
   arriveDistance: 60,
   wanderRadius: 520,
   names: ["Vega", "Rigel", "Atlas", "Nova", "Orion", "Lyra", "Pulsar", "Quasar", "Zenith", "Cygnus"],

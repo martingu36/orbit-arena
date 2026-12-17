@@ -8,6 +8,8 @@ import {
   INPUT_MESSAGE,
   REMATCH_MESSAGE,
   ROOM_CODE,
+  SERVER_MESSAGES,
+  type HitConfirmMessage,
   generateRoomCode,
   parseRoomCode,
   quickMatchRoomName,
@@ -37,6 +39,7 @@ export interface GameClientOptions {
 type StateListener = (state: GameState) => void;
 type LeaveListener = (code: number, reason?: string) => void;
 type ErrorListener = (message: string) => void;
+type HitListener = (message: HitConfirmMessage) => void;
 
 export interface GameRoom {
   readonly sessionId: string;
@@ -59,6 +62,7 @@ export class GameClient {
   private readonly stateListeners = new Set<StateListener>();
   private readonly leaveListeners = new Set<LeaveListener>();
   private readonly errorListeners = new Set<ErrorListener>();
+  private readonly hitListeners = new Set<HitListener>();
   private inputSequence = 0;
 
   constructor(endpoint: string = DEFAULT_SERVER_URL) {
@@ -191,6 +195,14 @@ export class GameClient {
     };
   }
 
+  /** Damage this client dealt (hit markers / damage numbers). */
+  onHit(listener: HitListener): () => void {
+    this.hitListeners.add(listener);
+    return () => {
+      this.hitListeners.delete(listener);
+    };
+  }
+
   onError(listener: ErrorListener): () => void {
     this.errorListeners.add(listener);
     return () => {
@@ -257,6 +269,12 @@ export class GameClient {
 
     room.onError((code, message) => {
       this.emitError(message ? `${code}: ${message}` : `${code}`);
+    });
+
+    room.onMessage(SERVER_MESSAGES.hitConfirm, (message: unknown) => {
+      const hits = (message as Partial<HitConfirmMessage> | null)?.hits;
+      if (!Array.isArray(hits)) return;
+      for (const listener of this.hitListeners) listener({ hits });
     });
 
     for (const type of ALL_SERVER_BROADCASTS) {

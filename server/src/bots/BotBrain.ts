@@ -109,6 +109,11 @@ export class BotBrain {
   private noiseTimer = 0;
   private aim: number | null = null;
   private laserVenting = false;
+  /** Stuck detection: where we last made progress, and for how long we have not. */
+  private progressAnchor: Vec | null = null;
+  private stuckSeconds = 0;
+  private escape: Vec | null = null;
+  private escapeSeconds = 0;
 
   constructor(
     readonly id: string,
@@ -124,6 +129,10 @@ export class BotBrain {
     this.destination = null;
     this.aim = null;
     this.laserVenting = false;
+    this.progressAnchor = null;
+    this.stuckSeconds = 0;
+    this.escape = null;
+    this.escapeSeconds = 0;
   }
 
   decide(view: BotWorldView, dt: number): PlayerInput {
@@ -165,9 +174,18 @@ export class BotBrain {
     const targetVisible = target !== undefined && hasLineOfSight(self, target, blockers);
 
     // ---- Movement ----------------------------------------------------------
+    const incoming = this.findThreat(view, self, selfRadius, players);
+    let threat = incoming;
     const move: Vec = { x: 0, y: 0 };
     if (target && (this.goal === "fight" || this.goal === "retreat")) {
       const to = unit(target.x - self.x, target.y - self.y);
+      if (threat && weapon !== WeaponId.CircularSaw) {
+        // Dodge by committing the strafe to the safe side for a moment.
+        const side = -to.y * threat.x + to.x * threat.y >= 0 ? 1 : -1;
+        this.strafeSign = side;
+        this.strafeTimer = Math.max(this.strafeTimer, this.config.dodgeCommitSeconds);
+        threat = null;
+      }
       const dist = Math.hypot(target.x - self.x, target.y - self.y);
       const range = BOT_PREFERRED_RANGE[weapon];
       let radial: number;
@@ -186,19 +204,29 @@ export class BotBrain {
       move.y += d.y;
     }
     if (this.goal === "crate" && this.destination) {
-      // Hold position at shooting distance instead of hugging the crate.
+      // At shooting distance: circle the crate instead of hugging it.
       const dist = Math.hypot(this.destination.x - self.x, this.destination.y - self.y);
       if (dist < BOT_PREFERRED_RANGE[weapon].min + this.config.arriveDistance) {
-        move.x = 0;
-        move.y = 0;
+        const to = unit(this.destination.x - self.x, this.destination.y - self.y);
+        move.x = -to.y * this.strafeSign;
+        move.y = to.x * this.strafeSign;
       }
     }
 
+    if (threat) {
+      move.x += threat.x;
+      move.y += threat.y;
+    }
     normalizeInPlace(move);
+    this.updateStuck(self, move, dt);
+    if (this.escape) {
+      move.x = this.escape.x;
+      move.y = this.escape.y;
+    }
     this.avoidObstacles(self, selfRadius, move, blockers);
     this.avoidWall(self, move);
-    const threatened = this.dodge(view, self, selfRadius, players, move);
     normalizeInPlace(move);
+    const threatened = incoming !== null;
 
     // ---- Aim & trigger -------------------------------------------------------
     const aimPoint = this.chooseAimPoint(view, self, weapon, target, targetVisible, enemies, destructibles, blockers);
@@ -245,6 +273,39 @@ export class BotBrain {
 
   private idle(): PlayerInput {
     return { seq: this.seq, moveX: 0, moveY: 0, aimAngle: normalizeAngle(this.aim ?? 0), isFiring: false, useSkill: false };
+  }
+
+  /**
+   * Wanting to move but going nowhere (pinned on a pillar, wedged against the
+   * wall, strafe and avoidance cancelling out) triggers a short escape run
+   * toward open space and flips the strafe direction.
+   */
+  private updateStuck(self: BotActorView, move: Vec, dt: number): void {
+    if (this.escape) {
+      this.escapeSeconds -= dt;
+      if (this.escapeSeconds <= 0) this.escape = null;
+      return;
+    }
+    const wantsToMove = Math.hypot(move.x, move.y) > 0.5;
+    if (!wantsToMove || !this.progressAnchor) {
+      this.progressAnchor = { x: self.x, y: self.y };
+      this.stuckSeconds = 0;
+      return;
+    }
+    if (Math.hypot(self.x - this.progressAnchor.x, self.y - this.progressAnchor.y) > this.config.stuckDistance) {
+      this.progressAnchor = { x: self.x, y: self.y };
+      this.stuckSeconds = 0;
+      return;
+    }
+    this.stuckSeconds += dt;
+    if (this.stuckSeconds < this.config.stuckSeconds) return;
+    // Head toward the arena centre, rotated randomly so two bots do not mirror each other.
+    const inward = Math.atan2(-self.y, -self.x) + (this.rng() * 2 - 1) * (Math.PI / 3);
+    this.escape = { x: Math.cos(inward), y: Math.sin(inward) };
+    this.escapeSeconds = this.config.escapeSeconds;
+    this.strafeSign = -this.strafeSign;
+    this.stuckSeconds = 0;
+    this.progressAnchor = null;
   }
 
   private tickTimers(dt: number): void {
@@ -295,9 +356,11 @@ export class BotBrain {
 
     const pickup = this.bestPickup(view, self, healthFraction);
 
-    if (target && healthFraction < this.config.retreatHealthFraction && targetDist < BOT_PREFERRED_RANGE[weapon].max + 300) {
+    // Health never regenerates: retreating only makes sense toward a repair.
+    const repair = healthFraction < this.config.retreatHealthFraction ? this.nearestRepair(view, self) : null;
+    if (target && repair && targetDist < BOT_PREFERRED_RANGE[weapon].max + 300) {
       this.goal = "retreat";
-      this.destination = pickup ?? clampToArena({ x: self.x * 2 - target.x, y: self.y * 2 - target.y });
+      this.destination = repair;
       return;
     }
     if (pickup) {
@@ -333,6 +396,20 @@ export class BotBrain {
       this.destination = { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius };
     }
     this.goal = "wander";
+  }
+
+  private nearestRepair(view: BotWorldView, self: BotActorView): Vec | null {
+    let best: Vec | null = null;
+    let bestDist = this.config.pickupSeekRadius * 1.5;
+    for (const pickup of view.pickups) {
+      if (!pickup.isActive || pickup.kind !== PickupKind.PowerUp || pickup.itemId !== PowerUpId.Repair) continue;
+      const dist = Math.hypot(pickup.x - self.x, pickup.y - self.y);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = { x: pickup.x, y: pickup.y };
+      }
+    }
+    return best;
   }
 
   private bestPickup(view: BotWorldView, self: BotActorView, healthFraction: number): Vec | null {
@@ -489,16 +566,20 @@ export class BotBrain {
     move.y -= (self.y / r) * w;
   }
 
-  /** Sidesteps enemy projectiles that would pass through us shortly. */
-  private dodge(
+  /**
+   * The most urgent enemy projectile that would pass through us shortly, as the
+   * unit sidestep direction (perpendicular to the shot, on the side we already
+   * lean to). One committed sidestep beats summing pushes from every bullet.
+   */
+  private findThreat(
     view: BotWorldView,
     self: BotActorView,
     selfRadius: number,
     players: readonly BotActorView[],
-    move: Vec,
-  ): boolean {
+  ): Vec | null {
     const horizon = this.config.dodgeHorizonSeconds;
-    let threatened = false;
+    let best: Vec | null = null;
+    let bestTime = Infinity;
     for (const projectile of view.projectiles) {
       if (projectile.ownerId === self.id) continue;
       if (view.teamMode) {
@@ -510,25 +591,21 @@ export class BotBrain {
       const rx = self.x - projectile.x;
       const ry = self.y - projectile.y;
       const t = (rx * projectile.vx + ry * projectile.vy) / speedSq;
-      if (t <= 0 || t > horizon) continue;
+      if (t <= 0 || t > horizon || t >= bestTime) continue;
       const cx = rx - projectile.vx * t;
       const cy = ry - projectile.vy * t;
-      const miss = Math.hypot(cx, cy);
-      if (miss > selfRadius + projectile.radius + 18) continue;
+      if (Math.hypot(cx, cy) > selfRadius + projectile.radius + 18) continue;
       const speed = Math.sqrt(speedSq);
-      // Perpendicular to the shot, on the side we are already leaning to.
       let px = -projectile.vy / speed;
       let py = projectile.vx / speed;
       if (px * cx + py * cy < 0) {
         px = -px;
         py = -py;
       }
-      const urgency = 1 - t / horizon + 0.5;
-      move.x += px * urgency;
-      move.y += py * urgency;
-      threatened = true;
+      best = { x: px, y: py };
+      bestTime = t;
     }
-    return threatened;
+    return best;
   }
 }
 
@@ -560,12 +637,13 @@ function unit(x: number, y: number): Vec {
   return len < 1e-6 ? { x: 0, y: 0 } : { x: x / len, y: y / len };
 }
 
+/** Bots either move at full throttle or stand still: half-throttle reads as dithering. */
 function normalizeInPlace(v: Vec): void {
   const len = Math.hypot(v.x, v.y);
-  if (len > 1) {
+  if (len > 0.15) {
     v.x /= len;
     v.y /= len;
-  } else if (len < 0.05) {
+  } else {
     v.x = 0;
     v.y = 0;
   }
@@ -576,12 +654,6 @@ function angleDelta(from: number, to: number): number {
   if (d > Math.PI) d -= Math.PI * 2;
   if (d < -Math.PI) d += Math.PI * 2;
   return d;
-}
-
-function clampToArena(p: Vec): Vec {
-  const max = ARENA.radius - BOT_CONFIG.wallMargin;
-  const r = Math.hypot(p.x, p.y);
-  return r <= max ? p : { x: (p.x / r) * max, y: (p.y / r) * max };
 }
 
 function nearest<T extends Vec>(from: Vec, items: readonly T[]): T | null {

@@ -101,6 +101,31 @@ class Bot {
     this.lastTargetHp = new Map();
     this.damageStartedAt = new Map();
     this.currentTargetId = null;
+    this.stuckTicks = 0;
+    this.sidestepTicks = 0;
+    this.sidestepSign = 1;
+  }
+
+  /**
+   * Straight-line chasing can wedge a robot against a pillar that sits exactly
+   * between it and its target; detect a stall and slide around it.
+   */
+  steerAroundStall(self, moveX, moveY) {
+    if (moveX === 0 && moveY === 0) {
+      this.stuckTicks = 0;
+      return { moveX, moveY };
+    }
+    if (this.sidestepTicks > 0) {
+      this.sidestepTicks -= 1;
+      return { moveX: -moveY * this.sidestepSign, moveY: moveX * this.sidestepSign };
+    }
+    this.stuckTicks = Math.hypot(self.vx, self.vy) < 20 ? this.stuckTicks + 1 : 0;
+    if (this.stuckTicks >= 8) {
+      this.stuckTicks = 0;
+      this.sidestepTicks = 10;
+      this.sidestepSign = -this.sidestepSign;
+    }
+    return { moveX, moveY };
   }
 
   send(moveX, moveY, aimAngle, isFiring = false, useSkill = false) {
@@ -150,6 +175,7 @@ class Bot {
         moveY = Math.sin(angle);
       }
 
+      ({ moveX, moveY } = this.steerAroundStall(self, moveX, moveY));
       this.trackHealth();
 
       const shouldFire =

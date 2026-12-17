@@ -463,6 +463,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       player.skillCooldownSeconds = 0;
       player.weaponHeat = 0;
       player.overheated = false;
+      player.beamLength = 0;
       player.activePowerUps?.clear?.();
       const startingWeapon = this.startingWeaponForPlayer(player);
       player.equippedWeapon = startingWeapon;
@@ -790,6 +791,7 @@ export class ArenaRoom extends Room<{ state: GameState }> {
       player.skillCooldownSeconds = snapshot.skillCooldownSeconds;
       player.weaponHeat = snapshot.weaponHeat;
       player.overheated = snapshot.overheated;
+      player.beamLength = snapshot.beamLength;
 
       const seen = new Set<number>();
       for (const effect of snapshot.activePowerUps) {

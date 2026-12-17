@@ -34,7 +34,12 @@ export interface ChassisStats {
   readonly maxHealth: number;
   readonly maxSpeed: number;
   readonly mass: number;
-  /** Linear acceleration in world units per second squared. */
+  /**
+   * Linear acceleration in world units per second squared. Together with
+   * `maxSpeed` it sets how snappy the chassis feels: the movement time
+   * constant is `maxSpeed / acceleration` (Scout ≈0.17 s, Standard ≈0.28 s,
+   * Heavy ≈0.40 s to cover ~63% of a speed change).
+   */
   readonly acceleration: number;
   /** Collision radius in world units. */
   readonly radius: number;
@@ -77,7 +82,7 @@ export const CHASSIS_STATS: Readonly<Record<ChassisId, ChassisStats>> = {
     maxHealth: 75,
     maxSpeed: 340,
     mass: 0.7,
-    acceleration: 1200,
+    acceleration: 2000,
     radius: 24,
     sockets: { front: 1, left: 0, right: 0, rear: 1 },
     trait: "Higher acceleration and short dash",
@@ -94,7 +99,7 @@ export const CHASSIS_STATS: Readonly<Record<ChassisId, ChassisStats>> = {
     maxHealth: 160,
     maxSpeed: 180,
     mass: 1.8,
-    acceleration: 650,
+    acceleration: 450,
     radius: 34,
     sockets: { front: 2, left: 1, right: 1, rear: 0 },
     trait: "High durability and ramming impact",

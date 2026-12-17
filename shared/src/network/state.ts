@@ -62,6 +62,8 @@ export const PlayerState = schema(
     /** Weapon heat for continuous weapons (e.g. Laser Cannon). */
     weaponHeat: t.float32().default(0),
     overheated: t.boolean().default(false),
+    /** Laser beam length this tick from the muzzle (0 = not beaming). */
+    beamLength: t.float32().default(0),
     lastProcessedInputSeq: t.uint32().default(0),
     kills: t.uint16().default(0),
     deaths: t.uint16().default(0),

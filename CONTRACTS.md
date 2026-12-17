@@ -90,8 +90,8 @@ Spec values (Section 4.1): HP/Speed/Mass/Sockets/Trait. World-unit baselines: `a
 | Chassis | HP | Max Speed | Mass | Accel | Radius | Sockets (ordered) | Trait params |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
 | Standard | 100 | 250 | 1.0 | 900 | 28 | Front, Left, Right | none |
-| Scout | 75 | 340 | 0.7 | 1200 | 24 | Front, Rear | dashImpulse 420, cooldown 4s, duration 0.18s |
-| Heavy | 160 | 180 | 1.8 | 650 | 34 | Front, Front, Left, Right | ramBonusDamage 12, ramMinRelativeSpeed 120, ramDamageMultiplier 1.35 |
+| Scout | 75 | 340 | 0.7 | 2000 | 24 | Front, Rear | dashImpulse 420, cooldown 4s, duration 0.18s |
+| Heavy | 160 | 180 | 1.8 | 450 | 34 | Front, Front, Left, Right | ramBonusDamage 12, ramMinRelativeSpeed 120, ramDamageMultiplier 1.35 |
 
 `CHASSIS_SOCKET_SLOTS` is the deterministic server order for `PlayerState.weaponSockets`.
 
@@ -107,7 +107,7 @@ Spec values (Section 4.2): category, damage, fire rate, recoil. Baselines added 
 | Sniper Rifle | Ballistic | 65 | 0.7 | High (160) | speed 1900, life 2.0s, pierces destructibles |
 | Missile Launcher | Explosive | 55 area | 0.8 | Medium (90) | speed 520, life 3.0s, explosion radius 130, damage 55 |
 | Grenade Launcher | Explosive | 45 area | 1.0 | Low (45) | speed 560, life 3.0s, explosion radius 120, damage 45, 3 bounces |
-| Laser Cannon | Special | 4 / tick | continuous (10 Hz) | None (0) | beam speed 2200, life 0.15s; heat +35/s, cool 28/s, max 100, overheat 1.8s |
+| Laser Cannon | Special | 4 / tick | continuous (10 Hz) | None (0) | hitscan beam (`LASER_TUNING.range` 330), damage at 10 Hz; heat +35/s, cool 28/s, max 100, overheat lockout 1.8s |
 | Circular Saw | Melee | 25 / contact | continuous | None (0) | mounted contact damage 25, no projectile; scales with speed (server rule) |
 
 Gun Game sequence (`GUN_GAME_SEQUENCE`): `Pistol -> Shotgun -> Machine Gun -> Laser Cannon -> Missile Launcher -> Circular Saw`.
@@ -158,7 +158,7 @@ Tie-breaker: total score -> K/D/A (kills desc, deaths asc, assists desc) -> last
 ### `PlayerState`
 Identity: `id`, `name` (sanitized, max 16 chars), `chassis`, `team`.
 Transform/combat: `x,y,vx,vy,aimAngle`, `health,maxHealth`, `shield,maxShield`, `isAlive`.
-Loadout: `equippedWeapon`, `weaponSockets(array<uint8>)`, `activeSocketIndex`, `fireCooldownSeconds`, `skillCooldownSeconds`, `weaponHeat`, `overheated`.
+Loadout: `equippedWeapon`, `weaponSockets(array<uint8>)`, `activeSocketIndex`, `fireCooldownSeconds`, `skillCooldownSeconds`, `weaponHeat`, `overheated`, `beamLength` (laser beam length from the muzzle this tick; 0 = not beaming).
 Session/scoring: `lastProcessedInputSeq`, `kills,deaths,assists,score,killStreak,lastScoreTick`, `gunGameLevel`, `connected`, `isBot`, `respawnTimerSeconds` (seconds until respawn while dead; 0 when alive).
 Effects/HUD: `activePowerUps(map<ActivePowerUpState>)`.
 
@@ -234,7 +234,7 @@ Server physics, client rendering and the bots all read positions from here; noth
 
 ## Movement Model & Prediction (`shared/src/sim/`)
 
-- Steering is exponential approach to `moveDir × maxSpeed × speedMultiplier` with τ = `maxSpeed / acceleration` (`steerVelocity`); Rapier linear damping is 0. Collisions/knockback/recoil/dash are velocity deltas on top, capped at `maxSpeed × MOVEMENT.hardSpeedCapMultiplier`.
+- Steering is exponential approach to `moveDir × maxSpeed × speedMultiplier` with τ = `maxSpeed / acceleration` (`steerVelocity`): Scout ≈0.17 s (snappy), Standard ≈0.28 s, Heavy ≈0.40 s (carries momentum); Rapier linear damping is 0. Collisions/knockback/recoil/dash are velocity deltas on top, capped at `maxSpeed × MOVEMENT.hardSpeedCapMultiplier`.
 - `PHYSICS.engineLengthUnit` (30) must be set on the Rapier world: the default silently caps speed at 400 u/s.
 - Discrete weapons keep sub-tick fire-cooldown remainder (`tickFireCooldown` may go to −dt), so fire rates are exact at 20 Hz.
 - `predictChassisStep(state, input, context, dt)` is the same step the server applies; the client predictor replays every input after `lastProcessedInputSeq` with it.
@@ -263,7 +263,8 @@ The room appends one `KillFeedEntryState` per elimination (`id` = `kf-<n>`, `kil
 - `RECOIL_IMPULSE`: None 0, Low 45, Medium 90, High 160.
 - `SAW_TUNING`: reach +10, one damage tick per 0.2s, damage × clamp(0.5 + speed/220, 0.5, 2), knockback 40.
 - `PHYSICS.ramMinImpactSpeed` 30: slower chassis contacts are not rams.
-- Laser heat model (35 heat/s, 28 cool/s, 100 max, 1.8s lockout) to satisfy "overheating".
+- Laser heat model (35 heat/s, 28 cool/s, 100 max) to satisfy "overheating"; on overheat the beam is locked for `overheatLockoutSeconds` (1.8s) while heat keeps bleeding off.
+- `LASER_TUNING`: range 330, muzzle gap 4. The laser is a server-traced hitscan beam (no projectiles); first player/prop/pillar/wall blocks it.
 - Pickup lifetime 18s, crate drop weights, pillar sentinel HP 9999.
 - `lastScoreTick` uses server tick as score timestamp for tie-breaker #3.
 - `scoreLimit` for Gun Game is 0 (progression by tiers). 
@@ -277,3 +278,4 @@ The room appends one `KillFeedEntryState` per elimination (`id` = `kf-<n>`, `kil
 | Phase 3 integration | Added gated QA hooks (`testTimeRemainingSeconds`, `qa-grant`) and authoritative arena-content/HUD snapshot synchronization; no production input or Colyseus schema changes. |
 | Onboarding cleanup | Added `network/rooms.ts` (room names, room-code rules, mode/name parsing, message names) so server, client and QA bots share one definition; `MATCH_CONFIG.warmupSeconds`; documented `PlayerState.respawnTimerSeconds`; consented-leave and `ORBIT_REQUIRE_RAPIER` semantics. No Colyseus schema changes. |
 | Overhaul | Shared arena layout + spawn pads; deterministic shared movement model, Rapier lengthUnit fix, exact fire rates; ordered one-input-per-tick queue (`maxInputBacklog`); client prediction/reconciliation + server-time interpolation; monotonic `tick`; arena reset per match; Heavy ram cooldown; additive `PlayerState.isBot` + server bots (`BOT_CONFIG`); kill feed now populated; `hit-confirm` message; assists credited; saw/ram constants moved to shared (saw no longer ticks twice per step). |
+| Laser & chassis feel | Laser is a hitscan beam synced as additive `PlayerState.beamLength` (no more visual beam projectiles; damage tick no longer doubled); overheat lockout honours `overheatLockoutSeconds`; `LASER_TUNING` added; chassis acceleration Scout 1200→2000, Heavy 650→450 so each chassis has a distinct responsiveness. |

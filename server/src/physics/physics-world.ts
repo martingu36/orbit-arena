@@ -8,6 +8,7 @@ import {
   DAMAGE,
   DESTRUCTIBLE_STATS,
   PHYSICS,
+  LASER_TUNING,
   SAW_TUNING,
   SCORING,
   POWER_UP_STATS,
@@ -89,6 +90,10 @@ interface PlayerRecord {
   dashTimeRemaining: number;
   weaponHeat: number;
   overheated: boolean;
+  /** Seconds left before an overheated laser may fire again. */
+  overheatLockoutRemaining: number;
+  /** Length of the laser beam traced this tick (0 when not firing). */
+  beamLength: number;
   laserTickCooldown: number;
   sawTickCooldown: number;
   /** Attacker id -> sim time of their latest damage (assist credit). */
@@ -198,6 +203,7 @@ export interface PlayerHudSnapshot {
   readonly skillCooldownSeconds: number;
   readonly weaponHeat: number;
   readonly overheated: boolean;
+  readonly beamLength: number;
   readonly activePowerUps: readonly PlayerEffectSnapshot[];
 }
 
@@ -311,6 +317,8 @@ export class PhysicsWorld implements IPhysicsWorld {
       dashTimeRemaining: 0,
       weaponHeat: 0,
       overheated: false,
+      overheatLockoutRemaining: 0,
+      beamLength: 0,
       laserTickCooldown: 0,
       sawTickCooldown: 0,
       damagedBy: new Map(),
@@ -474,6 +482,7 @@ export class PhysicsWorld implements IPhysicsWorld {
       this.world.timestep = deltaTime;
 
       for (const player of this.players.values()) {
+        player.beamLength = 0;
         if (!player.isAlive) continue;
         this.tickPlayerTimers(player, deltaTime);
         this.applyPlayerInput(player, deltaTime, damageEvents);
@@ -580,6 +589,7 @@ export class PhysicsWorld implements IPhysicsWorld {
       skillCooldownSeconds: player.skillCooldownSeconds,
       weaponHeat: player.weaponHeat,
       overheated: player.overheated,
+      beamLength: player.beamLength,
       activePowerUps: Array.from(player.effects.values(), (effect) => ({
         powerUp: effect.powerUp,
         remainingSeconds: effect.remainingSeconds,
@@ -745,6 +755,9 @@ export class PhysicsWorld implements IPhysicsWorld {
     if (player.laserTickCooldown > 0) {
       player.laserTickCooldown = Math.max(0, player.laserTickCooldown - dt);
     }
+    if (player.overheatLockoutRemaining > 0) {
+      player.overheatLockoutRemaining = Math.max(0, player.overheatLockoutRemaining - dt);
+    }
     if (player.sawTickCooldown > 0) {
       player.sawTickCooldown = Math.max(0, player.sawTickCooldown - dt);
     }
@@ -759,8 +772,6 @@ export class PhysicsWorld implements IPhysicsWorld {
         player.effects.delete(key);
       }
     }
-
-    // Laser heat cooling when not firing laser this frame (handled in applyPlayerInput)
   }
 
   private hasEffect(player: PlayerRecord, id: PowerUpId): boolean {
@@ -776,15 +787,16 @@ export class PhysicsWorld implements IPhysicsWorld {
     const input = player.input;
     const stats = CHASSIS_STATS[player.chassis];
 
-    // Laser heat bleeds off whenever the laser is not being fired (or is locked out).
+    // Laser heat bleeds off whenever the laser is not being fired (or is
+    // locked out). An overheat locks the beam for `overheatLockoutSeconds`.
     if (!(input?.isFiring && player.equippedWeapon === WeaponId.LaserCannon) || player.overheated) {
       if (player.weaponHeat > 0) {
         const coolRate = WEAPON_STATS[WeaponId.LaserCannon].heatCooldownPerSecond;
         player.weaponHeat = Math.max(0, player.weaponHeat - coolRate * dt);
-        if (player.overheated && player.weaponHeat <= 0) {
-          player.overheated = false;
-        }
       }
+    }
+    if (player.overheated && player.overheatLockoutRemaining <= 0) {
+      player.overheated = false;
     }
 
     // Shared movement model (see shared/sim/motion.ts). Runs even without
@@ -919,32 +931,28 @@ export class PhysicsWorld implements IPhysicsWorld {
     player.fireCooldownSeconds += fireIntervalSeconds(weapon, this.hasEffect(player, PowerUpId.Overdrive));
   }
 
+  /**
+   * Continuous hitscan beam. The beam is traced every tick (its length is
+   * synced as `PlayerState.beamLength` for rendering); damage lands at the
+   * weapon's `tickRate`. Blocked by the first player, prop, pillar or wall.
+   */
   private fireLaser(player: PlayerRecord, weapon: WeaponStats, damageEvents: DamageEvent[], dt: number): void {
     if (player.overheated) return;
 
-    // accumulate heat
     player.weaponHeat += weapon.heatPerSecond * dt;
     if (player.weaponHeat >= weapon.maxHeat) {
       player.weaponHeat = weapon.maxHeat;
       player.overheated = true;
+      player.overheatLockoutRemaining = weapon.overheatLockoutSeconds;
       return;
     }
-
-    // Apply damage ticks at weapon.tickRate
-    const tickInterval = weapon.tickRate > 0 ? 1 / weapon.tickRate : 0.1;
-    player.laserTickCooldown -= dt;
-    if (player.laserTickCooldown > 0) {
-      return;
-    }
-    player.laserTickCooldown = tickInterval;
 
     const pos = player.body.translation();
     const dir = { x: Math.cos(player.aimAngle), y: Math.sin(player.aimAngle) };
-    const maxDist = weapon.projectileSpeed * weapon.projectileLifetimeSeconds;
-    const start = { x: pos.x + dir.x * (CHASSIS_STATS[player.chassis].radius + 4), y: pos.y + dir.y * (CHASSIS_STATS[player.chassis].radius + 4) };
+    const muzzle = CHASSIS_STATS[player.chassis].radius + LASER_TUNING.muzzleGap;
+    const start = { x: pos.x + dir.x * muzzle, y: pos.y + dir.y * muzzle };
 
-    // Find nearest hit among players and destructibles (beam stops on walls/pillars/players; crates block except sniper logic - laser is not sniper)
-    let bestT = maxDist;
+    let bestT: number = LASER_TUNING.range;
     let hitPlayer: PlayerRecord | null = null;
     let hitDestructible: DestructibleRecord | null = null;
 
@@ -958,7 +966,6 @@ export class PhysicsWorld implements IPhysicsWorld {
       }
     }
 
-    // Destructibles (crates/barrels) block laser
     for (const d of this.destructibles.values()) {
       if (!d.isAlive) continue;
       const t = rayCircleDistance(start, dir, { x: d.x, y: d.y }, d.radius);
@@ -969,7 +976,6 @@ export class PhysicsWorld implements IPhysicsWorld {
       }
     }
 
-    // Pillars block laser
     for (const p of this.getPillarPositions()) {
       const t = rayCircleDistance(start, dir, p, ARENA_CONTENT.pillarRadius);
       if (t !== null && t < bestT) {
@@ -979,9 +985,6 @@ export class PhysicsWorld implements IPhysicsWorld {
       }
     }
 
-    // Arena wall
-    const wallT = rayCircleDistance(start, dir, { x: 0, y: 0 }, ARENA.radius);
-    // rayCircleDistance gives entry; for inside-circle wall hit compute exit
     const wallHitT = rayInsideCircleExit(start, dir, ARENA.radius);
     if (wallHitT !== null && wallHitT < bestT) {
       bestT = wallHitT;
@@ -989,37 +992,18 @@ export class PhysicsWorld implements IPhysicsWorld {
       hitDestructible = null;
     }
 
+    player.beamLength = Math.max(0, bestT);
+
+    // The damage cooldown is ticked once per step in tickPlayerTimers.
+    if (player.laserTickCooldown > 0) return;
+    player.laserTickCooldown = weapon.tickRate > 0 ? 1 / weapon.tickRate : 0;
+
     if (hitPlayer) {
       const ev = this.dealDamage(hitPlayer, weapon.damage, player.id, weapon.id);
       if (ev) damageEvents.push(ev);
     } else if (hitDestructible) {
       this.damageDestructible(hitDestructible, weapon.damage, player.id);
     }
-
-    // Spawn a short-lived visual beam projectile (no damage; just for sync/visuals)
-    // We use spawnProjectile-like record directly so it doesn't re-damage.
-    if (this.projectiles.size < PHYSICS.maxProjectiles) {
-      const id = `${PROJECTILE_ID_PREFIX}${this.projectileSequence++}`;
-      this.projectiles.set(id, {
-        id,
-        ownerId: player.id,
-        weapon: weapon.id,
-        kind: ProjectileKind.Beam,
-        x: start.x,
-        y: start.y,
-        vx: dir.x * weapon.projectileSpeed,
-        vy: dir.y * weapon.projectileSpeed,
-        radius: weapon.projectileRadius,
-        damage: 0,
-        lifetimeSeconds: 0.06,
-        explosive: false,
-        explosionRadius: 0,
-        explosionDamage: 0,
-        bouncesRemaining: 0,
-        pierceDestructibles: false,
-      });
-    }
-    void wallT;
   }
 
   private applySawDamage(player: PlayerRecord, damageEvents: DamageEvent[], dt: number): void {

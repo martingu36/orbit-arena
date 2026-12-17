@@ -10,7 +10,9 @@ import { PowerUpId } from "../enums.js";
  * the client-side predictor.
  *
  * Velocity converges exponentially toward `input × maxSpeed` with time
- * constant `τ = maxSpeed / acceleration` (≈0.28 s for every chassis):
+ * constant `τ = maxSpeed / acceleration` (Scout ≈0.17 s, Standard ≈0.28 s,
+ * Heavy ≈0.40 s — the Scout turns and stops on a dime, the Heavy carries its
+ * momentum):
  *
  *   v(t+dt) = target + (v(t) − target) · e^(−dt/τ)
  *

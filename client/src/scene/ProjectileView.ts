@@ -111,14 +111,6 @@ export class ProjectileView {
         core.circle(0, 0, radius * 2.5).stroke({ width: 1, color, alpha: 0.25 + bouncesRemaining * 0.1 });
         return;
       }
-      case WeaponId.LaserCannon: {
-        const len = Math.max(70, radius * 28);
-        glow.roundRect(-len, -radius * 2.2, len, radius * 4.4, radius).fill({ color, alpha: 0.2 });
-        glow.roundRect(-len, -radius * 1.1, len, radius * 2.2, radius).fill({ color: COLORS.white, alpha: 0.08 });
-        core.roundRect(-len, -radius * 0.6, len, radius * 1.2, radius).fill({ color, alpha: 0.98 });
-        core.roundRect(-len * 0.95, -radius * 0.2, len * 0.9, radius * 0.4, radius).fill({ color: COLORS.white, alpha: 0.85 });
-        return;
-      }
       case WeaponId.CircularSaw: {
         glow.circle(0, 0, radius * 3.6).fill({ color, alpha: 0.16 });
         core.circle(0, 0, radius * 1.9).fill({ color: 0x1a1206, alpha: 1 }).stroke({ width: 2.5, color, alpha: 0.95 });

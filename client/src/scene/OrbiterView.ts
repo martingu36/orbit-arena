@@ -3,6 +3,8 @@ import {
   CHASSIS_SOCKET_SLOTS,
   CHASSIS_STATS,
   ChassisId,
+  LASER_TUNING,
+  WEAPON_STATS,
   PowerUpId,
   SocketSlot,
   TeamId,
@@ -32,6 +34,8 @@ export class OrbiterView {
   readonly container = new Container();
   private readonly hull = new Container();
   private readonly body = new Graphics();
+  /** Laser beam, drawn in hull space so it follows the (predicted) aim. */
+  private readonly beam = new Graphics();
   private readonly shieldArc = new Graphics();
   private readonly socketLayer = new Container();
   private readonly healthGfx = new Graphics();
@@ -65,6 +69,8 @@ export class OrbiterView {
   private magneticShieldActive = false;
   private hitFlash = 0;
   private smokeCooldown = 0;
+  private beamLength = 0;
+  private beamPhase = 0;
 
   constructor(id: string, isLocal: boolean) {
     this.id = id;
@@ -73,7 +79,8 @@ export class OrbiterView {
 
     this.label.anchor.set(0.5, 1);
     this.shieldArc.blendMode = "add";
-    this.hull.addChild(this.body, this.socketLayer);
+    this.beam.blendMode = "add";
+    this.hull.addChild(this.beam, this.body, this.socketLayer);
     this.container.addChild(this.shieldArc, this.hull, this.healthGfx, this.label);
     this.container.eventMode = "none";
 
@@ -154,6 +161,7 @@ export class OrbiterView {
     this.drawShieldArc(timeSeconds);
 
     this.setAlive(player.isAlive);
+    this.beamLength = player.isAlive ? player.beamLength : 0;
 
     const name = formatPlayerName(player, "ORBITER");
     if (name !== this.displayName) {
@@ -197,6 +205,43 @@ export class OrbiterView {
       this.body.alpha = 1;
     }
     if (this.smokeCooldown > 0) this.smokeCooldown -= deltaSeconds;
+    this.beamPhase += deltaSeconds;
+    this.drawBeam();
+  }
+
+  /** Beam length this tick (0 when not firing the laser). */
+  get activeBeamLength(): number {
+    return this.beamLength;
+  }
+
+  /** True when the beam stopped on something before its maximum range. */
+  get beamBlocked(): boolean {
+    return this.beamLength > 0 && this.beamLength < LASER_TUNING.range - 1;
+  }
+
+  /** World-space distance from the chassis centre to the beam origin. */
+  get beamOrigin(): number {
+    return this.radius + LASER_TUNING.muzzleGap;
+  }
+
+  private drawBeam(): void {
+    const g = this.beam;
+    g.clear();
+    if (this.beamLength <= 0) return;
+    const color = weaponColor(WeaponId.LaserCannon);
+    const x0 = this.beamOrigin;
+    const len = this.beamLength;
+    // Fast shimmer so the beam reads as live energy, not a static line.
+    const flicker = 0.82 + 0.18 * Math.sin(this.beamPhase * 70);
+    const width = WEAPON_STATS[WeaponId.LaserCannon].projectileRadius * (1.6 + 0.4 * flicker);
+    g.rect(x0, -width * 3.2, len, width * 6.4).fill({ color, alpha: 0.16 * flicker });
+    g.rect(x0, -width * 1.4, len, width * 2.8).fill({ color, alpha: 0.55 * flicker });
+    g.rect(x0, -width * 0.45, len, width * 0.9).fill({ color: COLORS.white, alpha: 0.95 });
+    g.circle(x0, 0, width * 2.6).fill({ color, alpha: 0.6 * flicker });
+    if (this.beamBlocked) {
+      g.circle(x0 + len, 0, width * (3.2 + 1.4 * flicker)).fill({ color, alpha: 0.5 });
+      g.circle(x0 + len, 0, width * 1.6).fill({ color: COLORS.white, alpha: 0.9 });
+    }
   }
 
   shouldEmitSmoke(): boolean {

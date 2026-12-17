@@ -38,7 +38,17 @@ export interface WeaponStats {
   readonly overheatLockoutSeconds: number;
 }
 
-/** Physical impulse applied to the firing chassis, opposite to the shot. */
+/**
+ * Laser Cannon hitscan beam (it has no projectile). Traced every server tick;
+ * damage is applied at the weapon's `tickRate`.
+ */
+export const LASER_TUNING = {
+  /** Maximum beam length from the muzzle, in world units. */
+  range: 330,
+  /** Gap between the chassis hull and the beam origin. */
+  muzzleGap: 4,
+} as const;
+
 /** Circular Saw contact model (it has no projectile). */
 export const SAW_TUNING = {
   /** Reach beyond the wielder's chassis radius. */
@@ -53,6 +63,7 @@ export const SAW_TUNING = {
   knockbackImpulse: 40,
 } as const;
 
+/** Physical impulse applied to the firing chassis, opposite to the shot. */
 export const RECOIL_IMPULSE: Readonly<Record<RecoilLevel, number>> = {
   [RecoilLevel.None]: 0,
   [RecoilLevel.Low]: 45,

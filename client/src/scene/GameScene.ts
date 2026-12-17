@@ -517,6 +517,9 @@ export class GameScene {
       view.applyPosition(sample.x, sample.y, deltaSeconds, false);
       view.setAim(isLocal ? localAim : sample.angle);
       view.animate(deltaSeconds);
+      if (view.activeBeamLength > 0) {
+        this.updateBeamFx(view, sample.x, sample.y, isLocal ? localAim : sample.angle);
+      }
       if (view.shouldEmitSmoke()) {
         this.fx.spawnSmoke(sample.x - Math.cos(sample.angle) * view.chassisRadius * 0.2, sample.y - Math.sin(sample.angle) * view.chassisRadius * 0.2, 0.9);
       }
@@ -649,6 +652,20 @@ export class GameScene {
       }
       sent += 1;
     }
+  }
+
+  /** Laser hum and impact sparks where a live beam is blocked. */
+  private updateBeamFx(view: OrbiterView, x: number, y: number, angle: number): void {
+    if (this.proximity(x, y) > 0.05) this.audio.playWeapon(WeaponId.LaserCannon, this.panFor(x));
+    if (!view.beamBlocked || Math.random() > 0.4) return;
+    const reach = view.beamOrigin + view.activeBeamLength;
+    this.fx.spawnImpactSparks(
+      x + Math.cos(angle) * reach,
+      y + Math.sin(angle) * reach,
+      weaponColor(WeaponId.LaserCannon),
+      2,
+      140,
+    );
   }
 
   /** Instant muzzle flash + sound for a locally predicted shot. */

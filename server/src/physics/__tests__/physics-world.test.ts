@@ -10,7 +10,9 @@ import {
   WeaponId,
   DestructibleKind,
   destructiblePlacements,
+  LASER_TUNING,
   SAW_TUNING,
+  WEAPON_STATS,
   SCORING,
 } from "shared";
 import type { DamageEvent, PlayerInput } from "shared";
@@ -448,6 +450,102 @@ test("circular saw contact damage ticks at SAW_TUNING.damageIntervalSeconds", as
     }
     const expected = seconds / SAW_TUNING.damageIntervalSeconds;
     assert.ok(sawHits >= expected - 1 && sawHits <= expected + 1, `saw hit ${sawHits} times in ${seconds}s (expected ~${expected})`);
+  } finally {
+    world.dispose();
+  }
+});
+
+test("laser is a hitscan beam: traced every tick, blocked by the target, damage at tickRate", async () => {
+  const world = await createPhysicsWorld({ spawnContent: false });
+  try {
+    const laser = WEAPON_STATS[WeaponId.LaserCannon];
+    const shooterRadius = CHASSIS_STATS[ChassisId.Standard].radius;
+    const targetRadius = CHASSIS_STATS[ChassisId.Heavy].radius;
+    world.addPlayer({ id: "shooter", chassis: ChassisId.Standard, team: TeamId.None, x: -200, y: 0, facingAngle: 0 });
+    world.addPlayer({ id: "target", chassis: ChassisId.Heavy, team: TeamId.None, x: 0, y: 0, facingAngle: Math.PI });
+    world.setPlayerLoadout("shooter", WeaponId.LaserCannon, [WeaponId.LaserCannon]);
+
+    const dt = 1 / 20;
+    let hits = 0;
+    const seconds = 1;
+    for (let tick = 0; tick < Math.round(seconds / dt); tick += 1) {
+      world.queueInput("shooter", makeInput(tick + 1, 0, 0, 0, true));
+      const result = world.tick(dt);
+      hits += result.damageEvents.filter((e: DamageEvent) => e.weapon === WeaponId.LaserCannon).length;
+      const beam = world.getPlayerHudSnapshots().find((p) => p.id === "shooter")?.beamLength ?? 0;
+      const expected = 200 - shooterRadius - LASER_TUNING.muzzleGap - targetRadius;
+      assert.ok(Math.abs(beam - expected) < 2, `beam length ${beam} should stop at the target (~${expected})`);
+    }
+    assert.equal(world.getProjectileSnapshots().length, 0, "the beam spawns no projectiles");
+    const expectedHits = seconds * laser.tickRate;
+    assert.ok(Math.abs(hits - expectedHits) <= 1, `laser hit ${hits} times in ${seconds}s (expected ~${expectedHits})`);
+
+    // Releasing the trigger clears the beam.
+    world.queueInput("shooter", makeInput(1000, 0, 0, 0, false));
+    world.tick(dt);
+    assert.equal(world.getPlayerHudSnapshots().find((p) => p.id === "shooter")?.beamLength, 0);
+  } finally {
+    world.dispose();
+  }
+});
+
+test("an overheated laser locks out for overheatLockoutSeconds, then can fire again", async () => {
+  const world = await createPhysicsWorld({ spawnContent: false });
+  try {
+    const laser = WEAPON_STATS[WeaponId.LaserCannon];
+    world.addPlayer({ id: "shooter", chassis: ChassisId.Standard, team: TeamId.None, x: 0, y: 0, facingAngle: 0 });
+    world.setPlayerLoadout("shooter", WeaponId.LaserCannon, [WeaponId.LaserCannon]);
+    const dt = 1 / 20;
+    const hud = () => world.getPlayerHudSnapshots().find((p) => p.id === "shooter")!;
+    let seq = 0;
+
+    while (!hud().overheated && seq < 200) {
+      world.queueInput("shooter", makeInput(++seq, 0, 0, 0, true));
+      world.tick(dt);
+    }
+    assert.equal(hud().overheated, true, "sustained fire overheats the laser");
+    assert.equal(hud().beamLength, 0, "no beam while overheated");
+
+    const lockoutTicks = Math.round(laser.overheatLockoutSeconds / dt);
+    for (let i = 0; i < lockoutTicks - 2; i += 1) {
+      world.queueInput("shooter", makeInput(++seq, 0, 0, 0, false));
+      world.tick(dt);
+    }
+    assert.equal(hud().overheated, true, "still locked just before the lockout ends");
+    for (let i = 0; i < 3; i += 1) {
+      world.queueInput("shooter", makeInput(++seq, 0, 0, 0, false));
+      world.tick(dt);
+    }
+    assert.equal(hud().overheated, false, "lockout ends after overheatLockoutSeconds");
+    world.queueInput("shooter", makeInput(++seq, 0, 0, 0, true));
+    world.tick(dt);
+    assert.ok(hud().beamLength > 0, "the laser fires again after the lockout");
+  } finally {
+    world.dispose();
+  }
+});
+
+test("chassis responsiveness: Scout reaches cruising speed fastest, Heavy slowest", async () => {
+  const world = await createPhysicsWorld({ spawnContent: false });
+  try {
+    const chassis = [ChassisId.Scout, ChassisId.Standard, ChassisId.Heavy];
+    chassis.forEach((id, i) => {
+      world.addPlayer({ id: `c${id}`, chassis: id, team: TeamId.None, x: -300, y: -200 + i * 200, facingAngle: 0 });
+    });
+    const timeTo90 = new Map<ChassisId, number>();
+    const dt = 1 / 20;
+    for (let tick = 1; tick <= 40 && timeTo90.size < chassis.length; tick += 1) {
+      for (const id of chassis) world.queueInput(`c${id}`, makeInput(tick, 1, 0, 0));
+      world.tick(dt);
+      for (const id of chassis) {
+        const v = world.getPlayerSnapshot(`c${id}`)!.velocity.x;
+        if (!timeTo90.has(id) && v >= CHASSIS_STATS[id].maxSpeed * 0.9) timeTo90.set(id, tick * dt);
+      }
+    }
+    const scout = timeTo90.get(ChassisId.Scout)!;
+    const standard = timeTo90.get(ChassisId.Standard)!;
+    const heavy = timeTo90.get(ChassisId.Heavy)!;
+    assert.ok(scout < standard && standard < heavy, `time to 90% speed: scout ${scout}s, standard ${standard}s, heavy ${heavy}s`);
   } finally {
     world.dispose();
   }

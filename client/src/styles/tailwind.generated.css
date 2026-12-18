@@ -4,10 +4,8 @@
 @layer theme, base, components, utilities;
 @layer theme {
   :root, :host {
-    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
-      "Noto Sans", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji",
-      "Segoe UI Symbol", "Noto Color Emoji";
-    --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    --font-sans: "Barlow", system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
     --color-orange-200: oklch(90.1% 0.076 70.697);
     --color-orange-400: oklch(75% 0.183 55.934);
     --color-sky-200: oklch(90.1% 0.058 230.902);
@@ -45,27 +43,36 @@
     --font-weight-black: 900;
     --tracking-wide: 0.025em;
     --leading-relaxed: 1.625;
-    --radius-md: 0.375rem;
-    --radius-lg: 0.5rem;
-    --radius-xl: 0.75rem;
-    --radius-2xl: 1rem;
+    --radius-md: 2px;
+    --radius-lg: 2px;
+    --radius-xl: 2px;
+    --radius-2xl: 2px;
     --animate-pulse: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
     --blur-md: 12px;
     --default-transition-duration: 150ms;
     --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
     --default-font-family: var(--font-sans);
     --default-mono-font-family: var(--font-mono);
-    --color-void-950: #04060d;
-    --color-void-900: #070b16;
-    --color-void-800: #0b1224;
-    --color-ion-200: #a5f3fc;
-    --color-ion-300: #67e8f9;
-    --color-ion-400: #22d3ee;
-    --color-gold-200: #fde68a;
-    --color-gold-300: #fcd34d;
-    --color-gold-400: #fbbf24;
-    --color-alert-400: #fb7185;
-    --color-plasma-400: #c084fc;
+    --color-void: #0a0e14;
+    --color-panel: #121821;
+    --color-raised: #19212c;
+    --color-signal: #3fe0f0;
+    --color-signal-soft: #9bf3fa;
+    --color-hazard: #ffb020;
+    --color-hazard-soft: #ffd27a;
+    --color-damage: #ff4d5e;
+    --color-laser: #d886ff;
+    --color-void-950: var(--color-void);
+    --color-void-900: var(--color-panel);
+    --color-void-800: var(--color-raised);
+    --color-ion-200: var(--color-signal-soft);
+    --color-ion-300: var(--color-signal);
+    --color-ion-400: var(--color-signal);
+    --color-gold-200: var(--color-hazard-soft);
+    --color-gold-300: var(--color-hazard);
+    --color-gold-400: var(--color-hazard);
+    --color-alert-400: var(--color-damage);
+    --color-plasma-400: var(--color-laser);
   }
 }
 @layer base {
@@ -608,67 +615,67 @@
     border-bottom-width: 0px;
   }
   .border-gold-400\/15 {
-    border-color: color-mix(in srgb, #fbbf24 15%, transparent);
+    border-color: color-mix(in srgb, #ffb020 15%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-gold-400) 15%, transparent);
     }
   }
   .border-gold-400\/25 {
-    border-color: color-mix(in srgb, #fbbf24 25%, transparent);
+    border-color: color-mix(in srgb, #ffb020 25%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-gold-400) 25%, transparent);
     }
   }
   .border-gold-400\/30 {
-    border-color: color-mix(in srgb, #fbbf24 30%, transparent);
+    border-color: color-mix(in srgb, #ffb020 30%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-gold-400) 30%, transparent);
     }
   }
   .border-gold-400\/40 {
-    border-color: color-mix(in srgb, #fbbf24 40%, transparent);
+    border-color: color-mix(in srgb, #ffb020 40%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-gold-400) 40%, transparent);
     }
   }
   .border-gold-400\/50 {
-    border-color: color-mix(in srgb, #fbbf24 50%, transparent);
+    border-color: color-mix(in srgb, #ffb020 50%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-gold-400) 50%, transparent);
     }
   }
   .border-ion-300\/40 {
-    border-color: color-mix(in srgb, #67e8f9 40%, transparent);
+    border-color: color-mix(in srgb, #3fe0f0 40%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-ion-300) 40%, transparent);
     }
   }
   .border-ion-400\/20 {
-    border-color: color-mix(in srgb, #22d3ee 20%, transparent);
+    border-color: color-mix(in srgb, #3fe0f0 20%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-ion-400) 20%, transparent);
     }
   }
   .border-ion-400\/30 {
-    border-color: color-mix(in srgb, #22d3ee 30%, transparent);
+    border-color: color-mix(in srgb, #3fe0f0 30%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-ion-400) 30%, transparent);
     }
   }
   .border-ion-400\/45 {
-    border-color: color-mix(in srgb, #22d3ee 45%, transparent);
+    border-color: color-mix(in srgb, #3fe0f0 45%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-ion-400) 45%, transparent);
     }
   }
   .border-ion-400\/50 {
-    border-color: color-mix(in srgb, #22d3ee 50%, transparent);
+    border-color: color-mix(in srgb, #3fe0f0 50%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-ion-400) 50%, transparent);
     }
   }
   .border-ion-400\/60 {
-    border-color: color-mix(in srgb, #22d3ee 60%, transparent);
+    border-color: color-mix(in srgb, #3fe0f0 60%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-ion-400) 60%, transparent);
     }
@@ -686,7 +693,7 @@
     }
   }
   .border-plasma-400\/25 {
-    border-color: color-mix(in srgb, #c084fc 25%, transparent);
+    border-color: color-mix(in srgb, #d886ff 25%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-plasma-400) 25%, transparent);
     }
@@ -743,7 +750,7 @@
     }
   }
   .bg-alert-400\/10 {
-    background-color: color-mix(in srgb, #fb7185 10%, transparent);
+    background-color: color-mix(in srgb, #ff4d5e 10%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-alert-400) 10%, transparent);
     }
@@ -752,19 +759,19 @@
     background-color: var(--color-gold-300);
   }
   .bg-gold-400\/10 {
-    background-color: color-mix(in srgb, #fbbf24 10%, transparent);
+    background-color: color-mix(in srgb, #ffb020 10%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-gold-400) 10%, transparent);
     }
   }
   .bg-gold-400\/15 {
-    background-color: color-mix(in srgb, #fbbf24 15%, transparent);
+    background-color: color-mix(in srgb, #ffb020 15%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-gold-400) 15%, transparent);
     }
   }
   .bg-gold-400\/\[0\.05\] {
-    background-color: color-mix(in srgb, #fbbf24 5%, transparent);
+    background-color: color-mix(in srgb, #ffb020 5%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-gold-400) 5%, transparent);
     }
@@ -773,19 +780,19 @@
     background-color: var(--color-ion-300);
   }
   .bg-ion-400\/10 {
-    background-color: color-mix(in srgb, #22d3ee 10%, transparent);
+    background-color: color-mix(in srgb, #3fe0f0 10%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-ion-400) 10%, transparent);
     }
   }
   .bg-ion-400\/\[0\.06\] {
-    background-color: color-mix(in srgb, #22d3ee 6%, transparent);
+    background-color: color-mix(in srgb, #3fe0f0 6%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-ion-400) 6%, transparent);
     }
   }
   .bg-ion-400\/\[0\.07\] {
-    background-color: color-mix(in srgb, #22d3ee 7.000000000000001%, transparent);
+    background-color: color-mix(in srgb, #3fe0f0 7.000000000000001%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-ion-400) 7.000000000000001%, transparent);
     }
@@ -797,7 +804,7 @@
     }
   }
   .bg-plasma-400\/10 {
-    background-color: color-mix(in srgb, #c084fc 10%, transparent);
+    background-color: color-mix(in srgb, #d886ff 10%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-plasma-400) 10%, transparent);
     }
@@ -821,31 +828,31 @@
     }
   }
   .bg-void-900\/85 {
-    background-color: color-mix(in srgb, #070b16 85%, transparent);
+    background-color: color-mix(in srgb, #121821 85%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-void-900) 85%, transparent);
     }
   }
   .bg-void-950\/35 {
-    background-color: color-mix(in srgb, #04060d 35%, transparent);
+    background-color: color-mix(in srgb, #0a0e14 35%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-void-950) 35%, transparent);
     }
   }
   .bg-void-950\/45 {
-    background-color: color-mix(in srgb, #04060d 45%, transparent);
+    background-color: color-mix(in srgb, #0a0e14 45%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-void-950) 45%, transparent);
     }
   }
   .bg-void-950\/70 {
-    background-color: color-mix(in srgb, #04060d 70%, transparent);
+    background-color: color-mix(in srgb, #0a0e14 70%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-void-950) 70%, transparent);
     }
   }
   .bg-void-950\/75 {
-    background-color: color-mix(in srgb, #04060d 75%, transparent);
+    background-color: color-mix(in srgb, #0a0e14 75%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-void-950) 75%, transparent);
     }
@@ -873,21 +880,21 @@
     background-image: linear-gradient(var(--tw-gradient-stops));
   }
   .from-void-800\/90 {
-    --tw-gradient-from: color-mix(in srgb, #0b1224 90%, transparent);
+    --tw-gradient-from: color-mix(in srgb, #19212c 90%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       --tw-gradient-from: color-mix(in oklab, var(--color-void-800) 90%, transparent);
     }
     --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
   }
   .from-void-800\/95 {
-    --tw-gradient-from: color-mix(in srgb, #0b1224 95%, transparent);
+    --tw-gradient-from: color-mix(in srgb, #19212c 95%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       --tw-gradient-from: color-mix(in oklab, var(--color-void-800) 95%, transparent);
     }
     --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
   }
   .via-void-900\/95 {
-    --tw-gradient-via: color-mix(in srgb, #070b16 95%, transparent);
+    --tw-gradient-via: color-mix(in srgb, #121821 95%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       --tw-gradient-via: color-mix(in oklab, var(--color-void-900) 95%, transparent);
     }
@@ -895,7 +902,7 @@
     --tw-gradient-stops: var(--tw-gradient-via-stops);
   }
   .to-void-950\/95 {
-    --tw-gradient-to: color-mix(in srgb, #04060d 95%, transparent);
+    --tw-gradient-to: color-mix(in srgb, #0a0e14 95%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       --tw-gradient-to: color-mix(in oklab, var(--color-void-950) 95%, transparent);
     }
@@ -1219,7 +1226,7 @@
       }
     }
     .hover\:bg-gold-400\/20:hover {
-      background-color: color-mix(in srgb, #fbbf24 20%, transparent);
+      background-color: color-mix(in srgb, #ffb020 20%, transparent);
     }
     @supports (color: color-mix(in lab, red, red)) {
       .hover\:bg-gold-400\/20:hover {
@@ -1250,13 +1257,13 @@
     }
   }
   .focus\:border-ion-400\/50:focus {
-    border-color: color-mix(in srgb, #22d3ee 50%, transparent);
+    border-color: color-mix(in srgb, #3fe0f0 50%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-ion-400) 50%, transparent);
     }
   }
   .focus\:border-ion-400\/60:focus {
-    border-color: color-mix(in srgb, #22d3ee 60%, transparent);
+    border-color: color-mix(in srgb, #3fe0f0 60%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       border-color: color-mix(in oklab, var(--color-ion-400) 60%, transparent);
     }
@@ -1266,7 +1273,7 @@
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
   .focus\:ring-ion-400\/20:focus {
-    --tw-ring-color: color-mix(in srgb, #22d3ee 20%, transparent);
+    --tw-ring-color: color-mix(in srgb, #3fe0f0 20%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       --tw-ring-color: color-mix(in oklab, var(--color-ion-400) 20%, transparent);
     }
@@ -1276,13 +1283,13 @@
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
   }
   .focus-visible\:ring-ion-200\/60:focus-visible {
-    --tw-ring-color: color-mix(in srgb, #a5f3fc 60%, transparent);
+    --tw-ring-color: color-mix(in srgb, #9bf3fa 60%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       --tw-ring-color: color-mix(in oklab, var(--color-ion-200) 60%, transparent);
     }
   }
   .focus-visible\:ring-ion-300\/50:focus-visible {
-    --tw-ring-color: color-mix(in srgb, #67e8f9 50%, transparent);
+    --tw-ring-color: color-mix(in srgb, #3fe0f0 50%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
       --tw-ring-color: color-mix(in oklab, var(--color-ion-300) 50%, transparent);
     }

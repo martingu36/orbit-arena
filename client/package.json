@@ -17,6 +17,9 @@
   },
   "dependencies": {
     "@colyseus/sdk": "^0.18.10",
+    "@fontsource/barlow": "^5.3.1",
+    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "pixi.js": "^8.23.0"
   }
 }

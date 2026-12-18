@@ -1,3 +1,4 @@
+import "./styles/fonts";
 import "./styles/tailwind.generated.css";
 import "./styles/hud.css";
 import { MatchPhase } from "shared";

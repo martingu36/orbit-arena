@@ -1,5 +1,11 @@
 import { PowerUpId, TeamId, WeaponId } from "shared";
 
+/**
+ * Scene colours. Identity colours mirror the UI design tokens in
+ * styles/tailwind.source.css ("Liga orbital"): signal cyan = local pilot and
+ * barrier, hazard amber = accents, rival orange, ally blue, damage red.
+ * Keep both in sync.
+ */
 export const COLORS = {
   space: 0x050810,
   spaceDeep: 0x02040a,
@@ -11,19 +17,20 @@ export const COLORS = {
   floorPanel: 0x232c39,
   floorLine: 0x64748b,
   tactical: 0xd7b96b,
-  containment: 0x53f0ff,
-  containmentWarm: 0xffc861,
-  local: 0x2ef2ff,
-  localAccent: 0xffd166,
-  teamBlue: 0x4fc3ff,
-  teamRed: 0xff5a6a,
+  containment: 0x3fe0f0, // --color-signal
+  containmentWarm: 0xffb020, // --color-hazard
+  local: 0x3fe0f0, // --color-signal
+  localAccent: 0xffb020, // --color-hazard
+  teamBlue: 0x3d9bff, // --color-ally
+  /** TeamId.Red is drawn orange (--color-rival): blue/orange stays distinct for colour-blind players. */
+  teamRed: 0xff8a2a,
   shadow: 0x0b1119,
   socket: 0x111821,
   socketRing: 0x40546b,
-  health: 0x5dff9b,
-  healthMid: 0xffd166,
-  healthLow: 0xff5d6c,
-  shield: 0x55d8ff,
+  health: 0x3fe0f0, // --color-signal
+  healthMid: 0xffb020, // --color-hazard
+  healthLow: 0xff4d5e, // --color-damage
+  shield: 0x9bf3fa, // --color-signal-soft
   white: 0xffffff,
   pillar: 0x6b7c90,
   pillarDark: 0x2a3442,
@@ -31,7 +38,11 @@ export const COLORS = {
   barrel: 0x5a2b1c,
 } as const;
 
-const RIVAL_COLORS = [0xff4d6d, 0xff8a3d, 0xa66bff, 0xff6ec7, 0xffbf69, 0xc86bfa];
+/**
+ * FFA rival tints: warm hues only, so no rival reads as the local cyan, the
+ * damage red or the laser violet.
+ */
+const RIVAL_COLORS = [0xff8a2a, 0xff6ec7, 0xffd166, 0xa3e635, 0xffa98a];
 
 const WEAPON_COLORS: Record<number, number> = {
   [WeaponId.BasePistol]: 0xfff2a8,

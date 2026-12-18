@@ -1,37 +1,140 @@
 @import "tailwindcss";
 
 /*
- * Orbit Arena design tokens.
+ * Orbit Arena design tokens — "Liga orbital" (orbital combat league).
+ *
+ * The game is staged as a televised robot-combat sport inside a containment
+ * ring: an industrial hangar (steel, hazard stripes) crossed with sports
+ * broadcast graphics (scoreboards, lower thirds). Every colour has a job:
+ *
+ *   signal  — cyan: the local pilot and the containment barrier.
+ *   hazard  — amber: primary actions, the match clock, warnings.
+ *   rival   — orange: opponents and the orange team.
+ *   ally    — blue: the blue team.
+ *   damage  — red: damage only (hits, low armour, critical timer).
+ *   laser   — violet: the Laser Cannon only.
+ *
+ * Fonts are bundled (see fonts.ts); never load them from a CDN.
  *
  * This file is the Tailwind v4 source. The compiled stylesheet consumed by the
- * app is `tailwind.generated.css`; run `node src/ui/scripts/build-tailwind.mjs`
- * from `/client` after changing utility classes or these tokens.
+ * app is `tailwind.generated.css`; run `npm run css` in `/client` (also part of
+ * `dev` and `build`) after changing utility classes or these tokens.
  */
 @theme {
-  --font-display: "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  /* Type: condensed display for headings/labels, Barlow for text, mono for numbers. */
+  --font-display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --font-sans: "Barlow", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
 
-  --color-void-950: #04060d;
-  --color-void-900: #070b16;
-  --color-void-800: #0b1224;
-  --color-void-700: #111a30;
+  /* Ground and surfaces (darkest to lightest). */
+  --color-void: #0a0e14;
+  --color-panel: #121821;
+  --color-raised: #19212c;
+  --color-line: #1f2833;
+  --color-edge: #2a3644;
+  --color-edge-strong: #5c6b7d;
 
-  --color-steel-900: #111827;
-  --color-steel-800: #1b2437;
-  --color-steel-700: #2a3851;
-  --color-steel-600: #3c4d69;
+  /* Text (all pass 4.5:1 on panel). */
+  --color-ink: #e6edf3;
+  --color-ink-soft: #c3cdd8;
+  --color-muted: #a9b5c3;
+  --color-dim: #8b98a8;
 
-  --color-ion-200: #a5f3fc;
-  --color-ion-300: #67e8f9;
-  --color-ion-400: #22d3ee;
-  --color-ion-500: #06b6d4;
+  /* Signal colours. */
+  --color-signal: #3fe0f0;
+  --color-signal-soft: #9bf3fa;
+  --color-signal-deep: #16303a;
+  --color-hazard: #ffb020;
+  --color-hazard-soft: #ffd27a;
+  --color-rival: #ff8a2a;
+  --color-ally: #3d9bff;
+  --color-damage: #ff4d5e;
+  --color-laser: #d886ff;
 
-  --color-gold-200: #fde68a;
-  --color-gold-300: #fcd34d;
-  --color-gold-400: #fbbf24;
+  /*
+   * LEGACY aliases: the pre-redesign screens still use these names. They now
+   * resolve to the new palette so the old UI stays coherent while each screen
+   * is rebuilt. Remove once no screen references them.
+   */
+  --color-void-950: var(--color-void);
+  --color-void-900: var(--color-panel);
+  --color-void-800: var(--color-raised);
+  --color-void-700: var(--color-line);
+  --color-steel-900: var(--color-panel);
+  --color-steel-800: var(--color-raised);
+  --color-steel-700: var(--color-edge);
+  --color-steel-600: var(--color-edge-strong);
+  --color-ion-200: var(--color-signal-soft);
+  --color-ion-300: var(--color-signal);
+  --color-ion-400: var(--color-signal);
+  --color-ion-500: var(--color-signal);
+  --color-gold-200: var(--color-hazard-soft);
+  --color-gold-300: var(--color-hazard);
+  --color-gold-400: var(--color-hazard);
+  --color-alert-400: var(--color-damage);
+  --color-alert-500: var(--color-damage);
+  --color-plasma-400: var(--color-laser);
 
-  --color-alert-400: #fb7185;
-  --color-alert-500: #f43f5e;
+  /* Corners: hard edges. Shapes use chamfers (below), not radii. */
+  --radius-xs: 1px;
+  --radius-sm: 2px;
+  --radius-md: 2px;
+  --radius-lg: 2px;
+  --radius-xl: 2px;
+  --radius-2xl: 2px;
+  --radius-3xl: 2px;
 
-  --color-plasma-400: #c084fc;
+  /* Motion: short and snappy, like broadcast graphics. */
+  --ease-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+}
+
+/*
+ * Chamfered corners (top-left and bottom-right cut), echoing the octagonal
+ * arena floor. Borders are clipped at the cut, so chamfered elements use a
+ * solid fill or a 1px inset ring instead of a border where the edge matters.
+ */
+@utility chamfer-sm {
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+}
+@utility chamfer {
+  clip-path: polygon(12px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 12px);
+}
+@utility chamfer-lg {
+  clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
+}
+/* Lower-third banner: slanted ends. */
+@utility chamfer-banner {
+  clip-path: polygon(14px 0, 100% 0, calc(100% - 14px) 100%, 0 100%);
+}
+
+/* Amber/black hazard stripes (logo mark, danger zones). */
+@utility hazard-stripes {
+  background: repeating-linear-gradient(135deg, var(--color-hazard) 0 6px, var(--color-void) 6px 12px);
+}
+
+/* Small uppercase section label ("PILOTO", "CHASIS", "BLINDAJE"). */
+@utility text-label {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--color-dim);
+}
+
+/* Big condensed headline / button text. */
+@utility text-display {
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* Numbers that change (timer, armour, scores) must not jitter. */
+@utility numeric {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }

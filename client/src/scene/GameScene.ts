@@ -1,4 +1,5 @@
 import { Application, Container, Graphics, Text } from "pixi.js";
+import { cameraView } from "./viewport";
 import type { Ticker } from "pixi.js";
 import {
   ARENA,
@@ -121,9 +122,9 @@ export class GameScene {
     this.statusText = new Text({
       text: "",
       style: {
-        fontFamily: "ui-monospace, Consolas, monospace",
-        fontSize: 13,
-        fontWeight: "600",
+        fontFamily: "Barlow Condensed, Arial Narrow, sans-serif",
+        fontSize: 16,
+        fontWeight: "700",
         letterSpacing: 3,
         fill: COLORS.containment,
       },
@@ -140,12 +141,12 @@ export class GameScene {
       }),
       client.onLeave((code, reason) => {
         this.setStatus(
-          reason ? `LINK LOST (${code}): ${reason}` : `LINK LOST (${code})`,
+          reason ? `CONEXIÓN PERDIDA (${code}): ${reason}` : `CONEXIÓN PERDIDA (${code})`,
           8,
         );
       }),
       client.onError((message) => {
-        this.setStatus(`LINK ERROR: ${message}`, 8);
+        this.setStatus(`ERROR DE CONEXIÓN: ${message}`, 8);
       }),
       client.onHit((message) => {
         for (const hit of message.hits) {
@@ -159,7 +160,7 @@ export class GameScene {
     );
 
     this.app.ticker.add(this.handleTick);
-    this.setStatus("CONNECTING TO ORBIT ARENA", 8);
+    this.setStatus("CONECTANDO CON LA ARENA", 8);
   }
 
   static async create(options: GameSceneOptions): Promise<GameScene> {
@@ -173,6 +174,13 @@ export class GameScene {
     });
     app.canvas.style.display = "block";
     options.host.appendChild(app.canvas);
+    // Pixi measures text once; make sure the bundled display face is ready so
+    // the status line is not measured with a fallback font and clipped.
+    try {
+      await document.fonts.load('700 16px "Barlow Condensed"');
+    } catch {
+      // Fallback font is fine.
+    }
 
     return new GameScene(app, options.client);
   }
@@ -222,19 +230,17 @@ export class GameScene {
     btn.type = "button";
     btn.className = "orbit-audio-toggle";
     btn.style.position = "fixed";
-    btn.style.top = "14px";
-    btn.style.right = "14px";
+    btn.style.bottom = "24px";
+    btn.style.right = "24px";
     btn.style.zIndex = "40";
-    btn.style.width = "40px";
-    btn.style.height = "40px";
-    btn.style.borderRadius = "999px";
-    btn.style.border = "1px solid rgba(125, 211, 252, 0.35)";
-    btn.style.background = "rgba(7, 12, 20, 0.72)";
-    btn.style.color = "#d7f7ff";
-    btn.style.font = "700 14px ui-monospace, Consolas, monospace";
+    btn.style.height = "36px";
+    btn.style.padding = "0 12px";
+    btn.style.border = "1px solid #2a3644";
+    btn.style.background = "rgba(10, 14, 20, 0.88)";
+    btn.style.color = "#c3cdd8";
+    btn.style.font = "700 13px 'Barlow Condensed', 'Arial Narrow', sans-serif";
+    btn.style.letterSpacing = "0.14em";
     btn.style.cursor = "pointer";
-    btn.style.backdropFilter = "blur(6px)";
-    btn.style.boxShadow = "0 0 18px rgba(34,211,238,0.12)";
     btn.style.pointerEvents = "auto";
     btn.addEventListener("pointerdown", (e) => {
       e.stopPropagation();
@@ -252,8 +258,8 @@ export class GameScene {
   private syncAudioButton(): void {
     if (!this.audioButton) return;
     const muted = this.audio.isMuted;
-    this.audioButton.textContent = muted ? "SFX" : "SFX";
-    this.audioButton.title = muted ? "Unmute sound effects" : "Mute sound effects";
+    this.audioButton.textContent = "SONIDO";
+    this.audioButton.title = muted ? "Activar el sonido" : "Silenciar el sonido";
     this.audioButton.style.opacity = muted ? "0.55" : "1";
     this.audioButton.style.textDecoration = muted ? "line-through" : "none";
     this.audioButton.setAttribute("aria-pressed", muted ? "true" : "false");
@@ -272,7 +278,7 @@ export class GameScene {
   private syncState(state: GameState): void {
     if (!this.receivedFirstState) {
       this.receivedFirstState = true;
-      this.setStatus("ORBIT ARENA ONLINE", 2.2);
+      this.setStatus("ARENA EN LÍNEA", 2.2);
     }
 
     this.handleMatchAudio(state);
@@ -622,6 +628,9 @@ export class GameScene {
     const blend = 1 - Math.exp(-CAMERA_LERP * deltaSeconds);
     this.cameraX += (targetX - this.cameraX) * blend;
     this.cameraY += (targetY - this.cameraY) * blend;
+    cameraView.x = this.cameraX;
+    cameraView.y = this.cameraY;
+    cameraView.ready = true;
 
     const screen = this.app.screen;
     this.world.position.set(
@@ -701,7 +710,7 @@ export class GameScene {
 
   private updateStatus(deltaSeconds: number): void {
     const screen = this.app.screen;
-    this.statusText.position.set(screen.width * 0.5, 24);
+    this.statusText.position.set(screen.width * 0.5, 112);
 
     if (this.statusTimer > 0) {
       this.statusTimer -= deltaSeconds;

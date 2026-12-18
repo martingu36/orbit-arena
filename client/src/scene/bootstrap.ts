@@ -77,18 +77,18 @@ export async function bootstrapGame(): Promise<void> {
     attempts += 1;
     try {
       await client.connect(options);
-      scene.setStatus("LINK ESTABLISHED", 1.6);
+      scene.setStatus("CONEXIÓN ESTABLECIDA", 1.6);
     } catch (error) {
       if (attempts >= MAX_CONNECT_ATTEMPTS) {
         scene.setStatus(
-          `UNABLE TO REACH SERVER: ${describeError(error)}`,
+          `NO SE PUDO CONECTAR: ${describeError(error)}`,
           20,
         );
         return;
       }
 
       scene.setStatus(
-        `RETRYING LINK (${attempts}/${MAX_CONNECT_ATTEMPTS})`,
+        `REINTENTANDO CONEXIÓN (${attempts}/${MAX_CONNECT_ATTEMPTS})`,
         2,
       );
       window.setTimeout(() => {

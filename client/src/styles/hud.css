@@ -300,3 +300,26 @@ body::before {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* --- HUD screen feedback (Liga orbital) --- */
+.hud-vignette {
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(255, 77, 94, 0.28) 100%);
+  transition: opacity 0.25s ease;
+}
+
+.hud-hit-flash {
+  background: radial-gradient(ellipse at center, transparent 60%, rgba(255, 77, 94, 0.32) 100%);
+}
+
+.hud-hit-flash.is-hit {
+  animation: hud-hit 0.32s ease-out;
+}
+
+@keyframes hud-hit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}

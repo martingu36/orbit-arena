@@ -1,15 +1,12 @@
 ﻿import {
   CHASSIS_SOCKET_SLOTS,
-  CHASSIS_STATS,
   ChassisId,
   GameMode,
   GUN_GAME_SEQUENCE,
   MATCH_CONFIG,
   MatchPhase,
   MODE_RULES,
-  POWER_UP_STATS,
-  PowerUpId,
-
+  TeamId,
   WEAPON_STATS,
   WeaponId,
   formatPlayerName,
@@ -18,8 +15,10 @@
   type KillFeedEntryState,
   type PlayerState,
 } from "shared";
-import { clamp, clear, el, formatClock, pct } from "./dom";
+import { clamp, clear, el, formatClock } from "./dom";
+import { modeName, phaseName, pilots, powerUpName, slotName, weaponName, weaponShort } from "./i18n";
 import type { SessionSnapshot } from "./session";
+import { cameraView } from "../scene/viewport";
 
 export interface HudView {
   element: HTMLElement;
@@ -27,29 +26,16 @@ export interface HudView {
   setVisible(visible: boolean): void;
 }
 
-const PHASE_LABEL: Record<number, string> = {
-  [MatchPhase.Waiting]: "Waiting",
-  [MatchPhase.Warmup]: "Warmup",
-  [MatchPhase.Active]: "Active",
-  [MatchPhase.SuddenDeath]: "Sudden Death",
-  [MatchPhase.Results]: "Results",
-};
-const MODE_LABEL: Record<number, string> = {
-  [GameMode.FFA]: "FFA",
-  [GameMode.TDM]: "TDM",
-  [GameMode.GunGame]: "Gun Game",
-};
-const TEAM_LABEL: Record<number, string> = { 0: "Solo", 1: "Blue", 2: "Red" };
-
-function modeLabel(mode: number): string { return MODE_LABEL[mode] ?? "FFA"; }
-function phaseLabel(phase: number): string { return PHASE_LABEL[phase] ?? "Active"; }
-function rulesFor(mode: number) { return MODE_RULES[mode as GameMode]; }
-function chassisName(chassis: number): string { return CHASSIS_STATS[chassis as ChassisId]?.displayName ?? "Standard"; }
-function weaponName(id: number): string { return WEAPON_STATS[id as WeaponId]?.displayName ?? `Weapon ${id}`; }
-function shortWeapon(id: number): string {
-  const n = weaponName(id);
-  return n.replace(" Launcher", "").replace(" Cannon", "").replace(" Rifle", "").replace("Circular ", "");
-}
+const PANEL = "hud-panel";
+const SEGMENTS = 10;
+const LOW_HEALTH = 0.3;
+const STREAK_BANNER_MIN = 3;
+const STREAK_BANNER_MS = 2600;
+const SENSOR_RANGE = 1200;
+/** Distance from the screen edge where sensor arrows sit (px). */
+const SENSOR_EDGE_INSET = 56;
+/** A rival this far inside the screen edge is visible; no arrow needed (px). */
+const SENSOR_ONSCREEN_MARGIN = 24;
 
 function sortedPlayers(state: GameState): PlayerState[] {
   const players: PlayerState[] = [];
@@ -57,11 +43,12 @@ function sortedPlayers(state: GameState): PlayerState[] {
   return players.sort((a, b) => b.score - a.score || b.kills - a.kills || a.deaths - b.deaths || a.name.localeCompare(b.name));
 }
 
-function scoreKey(player: PlayerState): string {
-  return `${player.score}|${player.kills}|${player.deaths}|${player.assists}|${player.connected ? 1 : 0}`;
+interface FeedItem {
+  key: string;
+  born: number;
+  node: HTMLElement;
 }
 
-interface FeedItem { id: string; key: string; born: number; killer: string; victim: string; weapon: number; isAssist: boolean; }
 function feedKey(entry: KillFeedEntryState): string {
   return `${entry.id}|${entry.killerId}|${entry.victimId}|${entry.weapon}|${entry.tick}|${entry.isAssist}`;
 }
@@ -69,362 +56,425 @@ function feedKey(entry: KillFeedEntryState): string {
 export function createHudView(): HudView {
   const root = el("div", "absolute inset-0 z-10 hidden");
 
-  // Timer
-  const timerWrap = el("div", "absolute left-1/2 top-4 -translate-x-1/2");
-  const timerCard = el("div", "hud-panel scanlines relative min-w-[11.5rem] rounded-2xl px-6 py-2.5 text-center");
-  const timerMeta = el("div", "flex items-center justify-center gap-2 text-[0.58rem] font-bold uppercase tracking-[0.28em] text-ion-200");
-  const modeEl = el("span", "", "FFA");
-  const phaseEl = el("span", "text-slate-500", "Warmup");
-  timerMeta.append(modeEl, el("span", "text-slate-600", "•"), phaseEl);
-  const timerText = el("div", "mt-0.5 font-mono text-3xl font-black tracking-[0.12em] text-white", "00:00");
-  const timerSub = el("div", "mt-1 min-h-4 text-[0.56rem] font-bold uppercase tracking-[0.18em] text-slate-500", "");
-  timerCard.append(timerMeta, timerText, timerSub);
-  const waitingChip = el("div", "waiting-chip mx-auto mt-2 hidden w-fit rounded-full border border-gold-400/25 bg-gold-400/10 px-3 py-1 text-[0.6rem] font-bold uppercase tracking-[0.22em] text-gold-200", "Waiting for rivals...");
-  timerWrap.append(timerCard, waitingChip);
+  // Screen-edge feedback: red vignette at low armour, brief flash on damage.
+  const vignette = el("div", "hud-vignette pointer-events-none absolute inset-0 opacity-0");
+  const hitFlash = el("div", "hud-hit-flash pointer-events-none absolute inset-0 opacity-0");
 
-  // Leaderboard
-  const leaderboard = el("section", "hud-panel absolute right-4 top-4 w-[17rem] max-w-[calc(100vw-2rem)] rounded-2xl px-3 py-2.5");
-  const lbHeader = el("div", "flex items-center justify-between px-1 pb-2");
-  lbHeader.append(el("span", "text-[0.6rem] font-bold uppercase tracking-[0.24em] text-ion-200", "Top pilots"));
-  const playerCount = el("span", "rounded-full bg-white/5 px-2 py-0.5 font-mono text-[0.6rem] text-slate-400", "0/8");
-  lbHeader.append(playerCount);
-  const teamTotals = el("div", "mb-2 hidden grid-cols-2 gap-2");
-  const blueTotal = el("div", "rounded-lg border border-sky-400/20 bg-sky-400/10 px-2 py-1 text-[0.58rem] font-bold uppercase tracking-[0.14em] text-sky-200", "Blue 0");
-  const redTotal = el("div", "rounded-lg border border-rose-400/20 bg-rose-400/10 px-2 py-1 text-[0.58rem] font-bold uppercase tracking-[0.14em] text-rose-200", "Red 0");
-  teamTotals.append(blueTotal, redTotal);
-  const lbTitles = el("div", "grid grid-cols-[1.2rem_1fr_1.8rem_1.8rem_3.2rem] gap-1 border-b border-white/5 px-2 pb-1 text-[0.5rem] font-bold uppercase tracking-[0.16em] text-slate-600");
-  lbTitles.append(el("span", "", "#"), el("span", "", "Pilot"), el("span", "text-right", "K"), el("span", "text-right", "D"), el("span", "text-right", "Score"));
-  const lbRows = el("div", "mt-1 space-y-1");
-  const lbEmpty = el("div", "px-2 py-3 text-center text-[0.62rem] text-slate-500", "No pilots yet.");
-  leaderboard.append(lbHeader, teamTotals, lbTitles, lbRows, lbEmpty);
+  // ── Broadcast scoreboard (top centre) ────────────────────────────────────
+  const scoreboard = el("div", "absolute left-1/2 top-5 flex -translate-x-1/2 flex-col items-center gap-1.5");
+  const bug = el("div", `${PANEL} flex items-stretch`);
+  const modeEl = el("div", "text-label flex items-center px-4", "");
+  const clock = el("div", "hud-clock numeric flex items-center bg-hazard px-5 text-[2rem] font-bold leading-[2.75rem] text-void", "00:00");
+  const limitEl = el("div", "text-label flex items-center gap-1.5 px-4", "");
+  bug.append(modeEl, clock, limitEl);
+  const subline = el("div", "font-display hidden bg-void/85 px-3 py-0.5 text-sm font-bold uppercase tracking-[0.16em]", "");
+  scoreboard.append(bug, subline);
 
-  // Kill feed
-  const feed = el("div", "pointer-events-none absolute left-4 top-24 flex w-[20rem] max-w-[calc(100vw-2rem)] flex-col gap-1.5");
+  // ── Kill feed (top left) ─────────────────────────────────────────────────
+  const feed = el("div", "pointer-events-none absolute left-6 top-6 flex w-[22.5rem] max-w-[calc(100vw-3rem)] flex-col gap-1.5");
+  feed.setAttribute("aria-live", "polite");
 
-  // Vitals
-  const vitals = el("section", "hud-panel absolute bottom-5 left-5 w-[20rem] max-w-[calc(100vw-2.5rem)] rounded-2xl px-4 py-3");
-  const vitalsHeader = el("div", "flex items-end justify-between gap-3");
-  const identity = el("div", "min-w-0");
-  const callsign = el("p", "truncate text-sm font-black uppercase tracking-[0.12em] text-white", "Pilot");
-  const chassis = el("p", "mt-0.5 text-[0.6rem] font-semibold uppercase tracking-[0.2em] text-slate-500", "Standard");
-  identity.append(callsign, chassis);
-  const healthText = el("p", "shrink-0 font-mono text-sm font-black text-ion-200", "0 / 0");
-  vitalsHeader.append(identity, healthText);
-  const healthTrack = el("div", "health-track mt-2 h-3 overflow-hidden rounded-full border border-white/10");
-  const healthFill = el("div", "health-fill h-full w-full rounded-full");
-  healthTrack.append(healthFill);
-  const shieldRow = el("div", "mt-1.5 hidden items-center gap-2");
-  shieldRow.append(el("span", "text-[0.52rem] font-bold uppercase tracking-[0.18em] text-plasma-400", "Shield"));
-  const shieldTrack = el("div", "health-track h-1.5 flex-1 overflow-hidden rounded-full border border-white/10");
-  const shieldFill = el("div", "shield-fill h-full w-0 rounded-full");
+  // ── Leaderboard (top right) ──────────────────────────────────────────────
+  const leaderboard = el("section", `${PANEL} absolute right-6 top-6 w-[18.75rem] max-w-[calc(100vw-3rem)]`);
+  leaderboard.setAttribute("aria-label", "Clasificación");
+  const teamTotals = el("div", "hidden grid-cols-2 border-b border-edge");
+  const blueTotal = el("div", "numeric flex items-center justify-between border-t-4 border-t-ally px-3 py-1.5 text-lg font-bold");
+  const orangeTotal = el("div", "numeric flex items-center justify-between border-t-4 border-t-rival px-3 py-1.5 text-lg font-bold");
+  teamTotals.append(blueTotal, orangeTotal);
+  const LB_COLS = "grid grid-cols-[1.75rem_1fr_2.1rem_2.1rem_3.6rem] items-center";
+  const lbHead = el("div", `${LB_COLS} text-label border-b border-edge px-3 py-2 text-[0.8rem]`);
+  lbHead.append(el("span", "", "#"), el("span", "", "Piloto"), el("span", "text-right", "B"), el("span", "text-right", "M"), el("span", "text-right", "Pts"));
+  const lbRows = el("div");
+  leaderboard.append(teamTotals, lbHead, lbRows);
+
+  // ── Streak lower third ───────────────────────────────────────────────────
+  const banner = el("div", "chamfer-banner pointer-events-none absolute left-1/2 top-36 hidden -translate-x-1/2 items-stretch");
+  const bannerTag = el("div", "text-display bg-rival px-6 py-1.5 text-xl text-void", "");
+  const bannerText = el("div", "font-display bg-void/90 px-6 py-1.5 text-xl font-bold tracking-[0.06em] text-ink", "");
+  banner.append(bannerTag, bannerText);
+
+  // ── Down / respawn notice (centre) ───────────────────────────────────────
+  const downNotice = el("div", "pointer-events-none absolute left-1/2 top-[58%] hidden -translate-x-1/2 flex-col items-center gap-1");
+  const downTitle = el("div", "text-display bg-damage px-6 py-1 text-3xl text-void", "Derribado");
+  const downText = el("div", "font-display bg-void/90 px-4 py-1 text-lg font-bold tracking-[0.08em] text-ink", "");
+  downNotice.append(downTitle, downText);
+
+  // ── Armour panel (bottom left) ───────────────────────────────────────────
+  const vitals = el("section", `${PANEL} absolute bottom-6 left-6 flex w-[23.75rem] max-w-[calc(100vw-3rem)] flex-col gap-2.5 px-4 py-3.5`);
+  vitals.setAttribute("aria-label", "Blindaje");
+  const vitalsHead = el("div", "flex items-baseline justify-between");
+  const armourLabel = el("span", "text-label", "Blindaje");
+  const armourValue = el("span", "numeric text-[1.6rem] font-bold leading-none");
+  const armourNow = el("span", "", "0");
+  const armourMax = el("span", "text-base text-dim", " / 0");
+  armourValue.append(armourNow, armourMax);
+  vitalsHead.append(armourLabel, armourValue);
+  const segments = el("div", "grid grid-cols-10 gap-[3px]");
+  const segmentEls: HTMLElement[] = [];
+  for (let i = 0; i < SEGMENTS; i += 1) {
+    const seg = el("span", "h-3 bg-line");
+    segmentEls.push(seg);
+    segments.append(seg);
+  }
+  const shieldRow = el("div", "hidden items-center gap-2.5");
+  const shieldTrack = el("span", "relative h-1.5 flex-1 bg-line");
+  const shieldFill = el("span", "absolute inset-y-0 left-0 bg-signal-soft");
   shieldTrack.append(shieldFill);
-  const shieldText = el("span", "w-8 text-right font-mono text-[0.6rem] font-bold text-plasma-400", "0");
-  shieldRow.append(shieldTrack, shieldText);
-  const statusLine = el("p", "mt-1.5 min-h-4 text-[0.6rem] font-bold uppercase tracking-[0.18em] text-slate-500", "");
-  vitals.append(vitalsHeader, healthTrack, shieldRow, statusLine);
+  const shieldText = el("span", "numeric w-9 text-right text-sm font-bold text-signal-soft", "0");
+  shieldRow.append(el("span", "text-label text-[0.8rem] text-signal-soft", "Escudo"), shieldTrack, shieldText);
+  const effects = el("div", "flex min-h-5 flex-wrap items-center gap-x-4 gap-y-1");
+  vitals.append(vitalsHead, segments, shieldRow, effects);
 
-  // Weapons / sockets
-  const loadout = el("section", "hud-panel absolute bottom-5 left-1/2 w-[28rem] max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-2xl px-4 py-3");
-  const loadoutHeader = el("div", "flex items-center justify-between gap-3");
-  loadoutHeader.append(el("span", "text-[0.6rem] font-bold uppercase tracking-[0.24em] text-ion-200", "Loadout"));
-  const weaponMeta = el("span", "font-mono text-[0.6rem] font-semibold uppercase tracking-[0.12em] text-slate-400", "Ready");
-  loadoutHeader.append(weaponMeta);
-  const socketsRow = el("div", "mt-2 flex flex-wrap items-stretch justify-center gap-2");
-  const powerupsRow = el("div", "mt-2 flex min-h-5 flex-wrap items-center gap-1.5");
-  const gunGameWrap = el("div", "mt-2 hidden");
-  const gunGameLabel = el("div", "mb-1 flex items-center justify-between text-[0.54rem] font-bold uppercase tracking-[0.16em] text-slate-500");
-  gunGameLabel.append(el("span", "", "Gun Game"), el("span", "", "Tier 1/6"));
-  const gunGameLabelRight = gunGameLabel.lastElementChild as HTMLElement;
-  const gunGameTrack = el("div", "flex gap-1");
-  gunGameWrap.append(gunGameLabel, gunGameTrack);
-  loadout.append(loadoutHeader, socketsRow, powerupsRow, gunGameWrap);
+  // ── Loadout (bottom centre) ──────────────────────────────────────────────
+  const loadout = el("section", "absolute bottom-6 left-1/2 flex -translate-x-1/2 flex-col items-center gap-2");
+  loadout.setAttribute("aria-label", "Armas");
+  const gunGame = el("div", `${PANEL} hidden items-center gap-1 px-2 py-1.5`);
+  const sockets = el("div", "flex items-end gap-2");
+  loadout.append(gunGame, sockets);
 
-  // Directional enemy sensor
+  // ── Off-screen rival sensor ──────────────────────────────────────────────
   const sensor = el("div", "pointer-events-none absolute inset-0");
-  const sensorRing = el("div", "absolute left-1/2 top-1/2 h-[22rem] w-[22rem] -translate-x-1/2 -translate-y-1/2 rounded-full border border-white/[0.03]");
-  const sensorArrows = el("div", "absolute inset-0");
-  sensor.append(sensorRing, sensorArrows);
 
-  root.append(sensor, timerWrap, leaderboard, feed, vitals, loadout);
+  root.append(vignette, hitFlash, sensor, scoreboard, feed, leaderboard, banner, downNotice, vitals, loadout);
 
-  let lastPlayersSig = "";
-  let lastFeedSig = "";
+  // ── Render state (signatures avoid rebuilding DOM 20×/s) ─────────────────
+  let boardSig = "";
+  let loadoutSig = "";
+  let effectsSig = "";
+  let gunGameSig = "";
+  let lastHealth = -1;
+  let bannerTimer = 0;
+  const streaks = new Map<string, number>();
   const feedItems: FeedItem[] = [];
-  let feedSeq = 0;
+  const feedSeen = new Set<string>();
 
-  function setTimer(state: GameState | null): void {
-    if (!state) {
-      timerText.textContent = "00:00"; modeEl.textContent = "FFA"; phaseEl.textContent = "Connecting"; timerSub.textContent = "";
-      timerCard.classList.remove("hud-timer-critical"); timerText.classList.remove("hud-timer-critical");
-      waitingChip.classList.add("hidden");
-      return;
-    }
+  function setScoreboard(state: GameState): void {
     const live = state.phase === MatchPhase.Active || state.phase === MatchPhase.SuddenDeath;
     const critical = live && state.timeRemainingSeconds <= 15;
-    timerText.textContent = formatClock(state.timeRemainingSeconds);
-    modeEl.textContent = modeLabel(state.mode);
-    phaseEl.textContent = state.suddenDeath ? "Sudden Death" : phaseLabel(state.phase);
-    timerCard.classList.toggle("hud-timer-critical", critical);
-    timerText.classList.toggle("hud-timer-critical", critical);
+    clock.textContent = formatClock(state.timeRemainingSeconds);
+    clock.classList.toggle("bg-hazard", !critical);
+    clock.classList.toggle("bg-damage", critical);
+    clock.classList.toggle("hud-timer-critical", critical);
+    modeEl.textContent = modeName(state.mode);
+    const rules = MODE_RULES[state.mode as GameMode];
+    clear(limitEl);
+    limitEl.append(
+      document.createTextNode(state.mode === GameMode.GunGame ? "Armas" : "Límite"),
+      el("span", "numeric text-ink", String(state.mode === GameMode.GunGame ? GUN_GAME_SEQUENCE.length : rules?.killLimit ?? 0)),
+    );
 
-    const rules = rulesFor(state.mode);
     const minPlayers = rules?.minPlayers ?? 2;
-    const waiting = state.phase === MatchPhase.Waiting || state.phase === MatchPhase.Warmup || state.players.size < minPlayers;
-    waitingChip.classList.toggle("hidden", !waiting);
-    if (state.phase === MatchPhase.SuddenDeath) {
-      timerSub.textContent = "First decisive score wins";
-      timerSub.className = "mt-1 min-h-4 text-[0.56rem] font-bold uppercase tracking-[0.18em] text-gold-200";
-    } else if (waiting) {
-      timerSub.textContent = `Need ${Math.max(0, minPlayers - state.players.size)} more pilot(s)`;
-      timerSub.className = "mt-1 min-h-4 text-[0.56rem] font-bold uppercase tracking-[0.18em] text-gold-200";
-    } else if (state.timeRemainingSeconds <= 0 && live) {
-      timerSub.textContent = "Tie-breaker active";
-      timerSub.className = "mt-1 min-h-4 text-[0.56rem] font-bold uppercase tracking-[0.18em] text-alert-400";
-    } else {
-      timerSub.textContent = rules?.usesTeams ? "Team score race" : modeLabel(state.mode) === "Gun Game" ? "Weapon race" : "Score race";
-      timerSub.className = "mt-1 min-h-4 text-[0.56rem] font-bold uppercase tracking-[0.18em] text-slate-500";
+    let text = "";
+    let tone = "text-hazard";
+    if (state.suddenDeath || state.phase === MatchPhase.SuddenDeath) {
+      text = "Muerte súbita · la próxima baja decide";
+      tone = "text-damage";
+    } else if (state.players.size < minPlayers) {
+      text = `Esperando rivales · falta ${pilots(minPlayers - state.players.size)}`;
+    } else if (!live) {
+      text = phaseName(state.phase);
+    } else if (state.timeRemainingSeconds <= 0) {
+      text = "Desempate en curso";
+      tone = "text-damage";
     }
+    subline.textContent = text;
+    subline.className = `font-display bg-void/85 px-3 py-0.5 text-sm font-bold uppercase tracking-[0.16em] ${tone} ${text ? "" : "hidden"}`;
   }
 
-  function setLeaderboard(state: GameState | null, sessionId: string): void {
-    if (!state) {
-      lastPlayersSig = ""; playerCount.textContent = "0/8"; clear(lbRows); lbEmpty.classList.remove("hidden"); teamTotals.classList.add("hidden"); teamTotals.classList.remove("grid");
-      return;
-    }
+  function setLeaderboard(state: GameState, sessionId: string): void {
     const players = sortedPlayers(state);
-    const rules = rulesFor(state.mode);
-    playerCount.textContent = `${state.players.size}/${rules?.maxPlayers ?? 8}`;
     const isTdm = state.mode === GameMode.TDM;
+    const sig = `${state.mode}|${sessionId}|${players.map((p) => `${p.id}:${p.name}:${p.score}:${p.kills}:${p.deaths}:${p.team}:${p.connected ? 1 : 0}`).join(",")}`;
+    if (sig === boardSig) return;
+    boardSig = sig;
+
     teamTotals.classList.toggle("hidden", !isTdm);
     teamTotals.classList.toggle("grid", isTdm);
     if (isTdm) {
-      let blue = 0; let red = 0;
-      for (const p of players) { if (p.team === 1) blue += p.score; if (p.team === 2) red += p.score; }
-      blueTotal.textContent = `Blue ${blue}`;
-      redTotal.textContent = `Red ${red}`;
+      let blue = 0;
+      let orange = 0;
+      for (const p of players) {
+        if (p.team === TeamId.Blue) blue += p.score;
+        if (p.team === TeamId.Red) orange += p.score;
+      }
+      clear(blueTotal);
+      blueTotal.append(el("span", "text-label text-ally", "Azul"), document.createTextNode(String(blue)));
+      clear(orangeTotal);
+      orangeTotal.append(el("span", "text-label text-rival", "Naranja"), document.createTextNode(String(orange)));
     }
 
-    const sig = `${state.mode}|${sessionId}|${players.map((p) => p.id + ":" + scoreKey(p)).join(",")}`;
-    if (sig === lastPlayersSig) return;
-    lastPlayersSig = sig;
     clear(lbRows);
-    lbEmpty.classList.toggle("hidden", players.length > 0);
-    players.slice(0, 5).forEach((p, index) => {
-      const row = el("div", "leaderboard-row grid grid-cols-[1.2rem_1fr_1.8rem_1.8rem_3.2rem] items-center gap-1 rounded-md px-2 py-1 text-[0.68rem]");
-      if (p.id === sessionId) row.classList.add("is-local");
-      if (!p.connected) row.classList.add("is-out");
-      const rank = el("span", `font-mono font-bold ${index === 0 ? "text-gold-300" : "text-slate-500"}`, String(index + 1));
-      const name = el("span", `truncate font-semibold ${p.id === sessionId ? "text-ion-200" : "text-slate-200"}`, formatPlayerName(p));
+    const top = players.slice(0, 5);
+    const local = players.findIndex((p) => p.id === sessionId);
+    const rows = local >= 5 ? [...top.slice(0, 4), players[local]!] : top;
+    rows.forEach((p) => {
+      const rank = players.indexOf(p) + 1;
+      const isLocal = p.id === sessionId;
+      const nameColor = isLocal ? "text-signal" : isTdm ? (p.team === TeamId.Blue ? "text-ally" : "text-rival") : "text-ink";
+      const row = el("div", `${LB_COLS} numeric px-3 py-1.5 text-[0.95rem] ${isLocal ? "bg-signal/10" : ""} ${p.connected ? "" : "opacity-50"}`);
+      const name = el("span", `truncate font-sans font-semibold ${nameColor}`, formatPlayerName(p));
       name.title = formatPlayerName(p);
-      row.append(rank, name, el("span", "text-right font-mono font-bold text-ion-300", String(p.kills)), el("span", "text-right font-mono text-slate-400", String(p.deaths)), el("span", "text-right font-mono font-bold text-white", String(p.score)));
+      row.append(
+        el("span", rank === 1 ? "text-hazard" : "text-dim", String(rank)),
+        name,
+        el("span", "text-right", String(p.kills)),
+        el("span", "text-right text-dim", String(p.deaths)),
+        el("span", "text-right font-bold", String(p.score)),
+      );
       lbRows.append(row);
     });
   }
 
-  function setVitals(state: GameState | null, sessionId: string): void {
-    if (!state) {
-      callsign.textContent = "Connecting..."; chassis.textContent = "Standard"; healthText.textContent = "0 / 0";
-      healthFill.style.width = "0%"; healthFill.classList.remove("is-low"); shieldRow.classList.add("hidden"); shieldRow.classList.remove("flex");
-      statusLine.textContent = ""; statusLine.className = "mt-1.5 min-h-4 text-[0.6rem] font-bold uppercase tracking-[0.18em] text-slate-500";
-      return;
-    }
-    const player = sessionId ? state.players.get(sessionId) : undefined;
+  function setVitals(state: GameState, player: PlayerState | undefined): void {
+    vitals.classList.toggle("hidden", !player);
     if (!player) {
-      callsign.textContent = "Observer"; chassis.textContent = "Awaiting spawn"; healthText.textContent = "0 / 0";
-      healthFill.style.width = "0%"; shieldRow.classList.add("hidden"); shieldRow.classList.remove("flex");
-      statusLine.textContent = "Spectating"; return;
+      vignette.style.opacity = "0";
+      return;
     }
     const maxHealth = Math.max(1, player.maxHealth);
     const health = clamp(player.health, 0, maxHealth);
     const ratio = health / maxHealth;
-    callsign.textContent = player.name || "Pilot";
-    const team = state.mode === GameMode.TDM ? ` • ${TEAM_LABEL[player.team] ?? "Solo"}` : "";
-    chassis.textContent = `${chassisName(player.chassis)}${team}`;
-    healthText.textContent = `${Math.max(0, Math.ceil(health))} / ${maxHealth}`;
-    healthFill.style.width = `${ratio * 100}%`;
-    healthFill.classList.toggle("is-low", ratio <= 0.3 && player.isAlive);
+    const low = ratio <= LOW_HEALTH && player.isAlive;
+    armourNow.textContent = String(Math.ceil(health));
+    armourMax.textContent = ` / ${maxHealth}`;
+    armourNow.className = low ? "text-damage" : "";
+    const filled = ratio * SEGMENTS;
+    segmentEls.forEach((seg, i) => {
+      const amount = clamp(filled - i, 0, 1);
+      seg.style.background = amount > 0 ? (low ? "var(--color-damage)" : "var(--color-signal)") : "";
+      seg.style.opacity = amount > 0 && amount < 1 ? String(0.35 + amount * 0.5) : "1";
+    });
+    vignette.style.opacity = low ? String(0.55 + (1 - ratio / LOW_HEALTH) * 0.45) : "0";
+    if (lastHealth >= 0 && health < lastHealth && player.isAlive) {
+      hitFlash.classList.remove("is-hit");
+      void hitFlash.offsetWidth; // restart the CSS animation
+      hitFlash.classList.add("is-hit");
+    }
+    lastHealth = player.isAlive ? health : -1;
+
     const hasShield = player.maxShield > 0 || player.shield > 0;
     shieldRow.classList.toggle("hidden", !hasShield);
     shieldRow.classList.toggle("flex", hasShield);
     if (hasShield) {
-      shieldFill.style.width = `${pct(player.shield, Math.max(1, player.maxShield || player.shield))}%`;
+      const max = Math.max(1, player.maxShield || player.shield);
+      shieldFill.style.width = `${clamp((player.shield / max) * 100, 0, 100)}%`;
       shieldText.textContent = String(Math.max(0, Math.ceil(player.shield)));
     }
+
+    const fx: string[] = [];
+    player.activePowerUps?.forEach((pu: ActivePowerUpState) => fx.push(`${pu.powerUp}:${Math.ceil(pu.remainingSeconds)}`));
+    const sig = fx.join(",");
+    if (sig !== effectsSig) {
+      effectsSig = sig;
+      clear(effects);
+      player.activePowerUps?.forEach((pu: ActivePowerUpState) => {
+        const chip = el("span", "flex items-center gap-2");
+        chip.append(
+          el("span", "h-2.5 w-2.5 rotate-45 bg-hazard"),
+          el("span", "font-display text-sm font-bold uppercase tracking-[0.14em] text-hazard", powerUpName(pu.powerUp)),
+        );
+        if (pu.remainingSeconds > 0) chip.append(el("span", "numeric text-sm text-ink", `${Math.ceil(pu.remainingSeconds)} s`));
+        effects.append(chip);
+      });
+    }
+
+    downNotice.classList.toggle("hidden", player.isAlive);
+    downNotice.classList.toggle("flex", !player.isAlive);
     if (!player.isAlive) {
-      statusLine.textContent = `Respawning in ${Math.max(0, Math.ceil(player.respawnTimerSeconds))}s`;
-      statusLine.className = "mt-1.5 min-h-4 text-[0.6rem] font-bold uppercase tracking-[0.18em] text-alert-400";
-    } else if (player.overheated) {
-      statusLine.textContent = "Weapon overheated";
-      statusLine.className = "mt-1.5 min-h-4 text-[0.6rem] font-bold uppercase tracking-[0.18em] text-gold-200";
-    } else {
-      statusLine.textContent = player.connected ? "Systems nominal" : "Signal lost";
-      statusLine.className = "mt-1.5 min-h-4 text-[0.6rem] font-bold uppercase tracking-[0.18em] text-slate-500";
+      downText.textContent = `Reapareces en ${Math.max(0, Math.ceil(player.respawnTimerSeconds))} s`;
     }
+    void state;
   }
 
-  function setLoadout(state: GameState | null, sessionId: string): void {
-    clear(socketsRow); clear(powerupsRow); clear(gunGameTrack);
-    gunGameWrap.classList.add("hidden");
-    if (!state) { weaponMeta.textContent = "Ready"; return; }
-    const player = sessionId ? state.players.get(sessionId) : undefined;
-    const slots = player ? (CHASSIS_SOCKET_SLOTS[player.chassis as ChassisId] ?? CHASSIS_SOCKET_SLOTS[ChassisId.Standard]) : CHASSIS_SOCKET_SLOTS[ChassisId.Standard];
-    const weapons = player?.weaponSockets;
-    const activeIndex = player?.activeSocketIndex ?? 0;
-    slots.forEach((slot, i) => {
-      const weaponId = (weapons && weapons.length > i ? weapons[i] : (player?.equippedWeapon ?? WeaponId.BasePistol)) as number;
-      const active = i === activeIndex;
-      const card = el("div", `min-w-[5.8rem] flex-1 rounded-xl border px-2.5 py-2 ${active ? "border-ion-400/45 bg-ion-400/10" : "border-white/8 bg-white/[0.03]"}`);
-      card.append(
-        el("div", "text-[0.5rem] font-bold uppercase tracking-[0.18em] text-slate-500", slot === 0 ? "Front" : slot === 1 ? "Left" : slot === 2 ? "Right" : "Rear"),
-        el("div", `mt-1 truncate text-[0.68rem] font-black uppercase tracking-[0.08em] ${active ? "text-white" : "text-slate-300"}`, shortWeapon(weaponId)),
-      );
-      socketsRow.append(card);
-    });
-
-    if (player) {
-      const stats = WEAPON_STATS[player.equippedWeapon as WeaponId];
-      const parts: string[] = [weaponName(player.equippedWeapon)];
-      if (player.fireCooldownSeconds > 0) parts.push(`CD ${player.fireCooldownSeconds.toFixed(1)}s`);
-      if (stats && stats.maxHeat > 0) parts.push(`Heat ${Math.round(player.weaponHeat)}/${stats.maxHeat}`);
-      if (player.overheated) parts.push("OVERHEATED");
-      weaponMeta.textContent = parts.join(" • ");
-    } else {
-      weaponMeta.textContent = "Ready";
-    }
-
-    if (player?.activePowerUps && player.activePowerUps.size > 0) {
-      player.activePowerUps.forEach((pu: ActivePowerUpState) => {
-        const def = POWER_UP_STATS[pu.powerUp as PowerUpId];
-        const label = def ? def.displayName : `Power ${pu.powerUp}`;
-        const chip = el("span", "rounded-full border border-plasma-400/25 bg-plasma-400/10 px-2 py-1 text-[0.56rem] font-bold uppercase tracking-[0.12em] text-plasma-400", pu.remainingSeconds > 0 ? `${label} ${Math.ceil(pu.remainingSeconds)}s` : label);
-        powerupsRow.append(chip);
-      });
-    } else {
-      powerupsRow.append(el("span", "text-[0.58rem] uppercase tracking-[0.14em] text-slate-600", "No active power-ups"));
-    }
-
-    if (state.mode === GameMode.GunGame) {
-      gunGameWrap.classList.remove("hidden");
-      const level = clamp(player?.gunGameLevel ?? 0, 0, GUN_GAME_SEQUENCE.length);
-      gunGameLabelRight.textContent = `Tier ${Math.min(level + 1, GUN_GAME_SEQUENCE.length)}/${GUN_GAME_SEQUENCE.length}`;
-      GUN_GAME_SEQUENCE.forEach((weaponId, idx) => {
-        const done = idx < level;
-        const current = idx === level;
-        const seg = el("div", `group relative h-2 flex-1 rounded-full ${done ? "bg-ion-300" : current ? "bg-gold-300 animate-pulse" : "bg-white/10"}`);
-        seg.title = weaponName(weaponId);
-        gunGameTrack.append(seg);
+  function setLoadout(state: GameState, player: PlayerState | undefined): void {
+    loadout.classList.toggle("hidden", !player);
+    if (!player) return;
+    const slots = CHASSIS_SOCKET_SLOTS[player.chassis as ChassisId] ?? CHASSIS_SOCKET_SLOTS[ChassisId.Standard];
+    const weapons = Array.from(player.weaponSockets ?? []);
+    const active = player.activeSocketIndex ?? 0;
+    const equipped = player.equippedWeapon as WeaponId;
+    const stats = WEAPON_STATS[equipped];
+    const heat = stats && stats.maxHeat > 0 ? clamp(player.weaponHeat / stats.maxHeat, 0, 1) : -1;
+    const sig = `${player.chassis}|${weapons.join(",")}|${active}|${equipped}|${heat >= 0 ? Math.round(heat * 50) : -1}|${player.overheated ? 1 : 0}`;
+    if (sig !== loadoutSig) {
+      loadoutSig = sig;
+      clear(sockets);
+      slots.forEach((slot, i) => {
+        const weapon = (weapons.length > i ? weapons[i] : equipped) as WeaponId;
+        if (i === active) {
+          const big = el("div", `chamfer flex w-[16rem] flex-col gap-2 border bg-void/90 px-3.5 py-3 ${heat >= 0 ? "border-laser" : "border-signal"}`);
+          const head = el("div", "flex items-center justify-between gap-2");
+          head.append(el("span", "text-display truncate text-[1.35rem] leading-none", weaponName(equipped)), el("span", "text-label text-[0.75rem]", slotName(slot)));
+          big.append(head);
+          if (heat >= 0) {
+            const row = el("div", "flex items-center gap-2");
+            const track = el("span", "relative h-2 flex-1 bg-line");
+            const fill = el("span", `absolute inset-y-0 left-0 ${player.overheated ? "bg-damage" : "bg-gradient-to-r from-laser to-rival"}`);
+            fill.style.width = `${Math.round(heat * 100)}%`;
+            track.append(fill);
+            row.append(
+              el("span", `text-label text-[0.75rem] ${player.overheated ? "text-damage" : ""}`, player.overheated ? "Sobrecalentado" : "Calor"),
+              track,
+              el("span", "numeric w-10 text-right text-sm font-bold", `${Math.round(heat * 100)}%`),
+            );
+            big.append(row);
+          }
+          sockets.append(big);
+        } else {
+          const small = el("div", `${PANEL} flex h-[3.75rem] w-[9.5rem] flex-col justify-center px-3`);
+          small.append(
+            el("span", "font-display truncate text-[1.05rem] font-bold uppercase text-ink-soft", weaponName(weapon)),
+            el("span", "text-label text-[0.7rem]", slotName(slot)),
+          );
+          sockets.append(small);
+        }
       });
     }
-  }
 
-  function setFeed(state: GameState | null): void {
-    if (!state) { feedItems.length = 0; lastFeedSig = ""; clear(feed); return; }
-    const sigParts: string[] = [];
-    state.killFeed.forEach((entry) => sigParts.push(feedKey(entry)));
-    const sig = sigParts.join("||");
-    if (sig !== lastFeedSig) {
-      lastFeedSig = sig;
-      const seen = new Set(feedItems.map((f) => f.key));
-      state.killFeed.forEach((entry) => {
-        const key = feedKey(entry);
-        if (seen.has(key)) return;
-        seen.add(key);
-        // Copy now: schema entries are reused/shifted by later patches.
-        feedItems.push({
-          id: String(++feedSeq),
-          key,
-          born: performance.now(),
-          killer: entry.killerId ? formatPlayerName({ name: entry.killerName, isBot: state.players.get(entry.killerId)?.isBot }) : "Arena",
-          victim: formatPlayerName({ name: entry.victimName, isBot: state.players.get(entry.victimId)?.isBot }),
-          weapon: entry.weapon,
-          isAssist: entry.isAssist,
+    const isGunGame = state.mode === GameMode.GunGame;
+    gunGame.classList.toggle("hidden", !isGunGame);
+    gunGame.classList.toggle("flex", isGunGame);
+    if (isGunGame) {
+      const level = clamp(player.gunGameLevel ?? 0, 0, GUN_GAME_SEQUENCE.length - 1);
+      const gsig = String(level);
+      if (gsig !== gunGameSig) {
+        gunGameSig = gsig;
+        clear(gunGame);
+        GUN_GAME_SEQUENCE.forEach((weaponId, idx) => {
+          const done = idx < level;
+          const current = idx === level;
+          const tone = current ? "bg-hazard text-void" : done ? "bg-signal-deep text-signal" : "text-dim";
+          gunGame.append(el("span", `font-display px-2 py-0.5 text-xs font-bold uppercase tracking-[0.12em] ${tone}`, weaponShort(weaponId)));
         });
-      });
-      while (feedItems.length > MATCH_CONFIG.maxKillFeedEntries) feedItems.shift();
-    }
-    const now = performance.now();
-    const ttl = MATCH_CONFIG.killFeedLifetimeSeconds * 1000;
-    for (let i = feedItems.length - 1; i >= 0; i--) {
-      if (now - feedItems[i].born > ttl) feedItems.splice(i, 1);
-    }
-    clear(feed);
-    for (const item of feedItems.slice(-4)) {
-      const age = now - item.born;
-      const opacity = age > ttl - 500 ? Math.max(0, (ttl - age) / 500) : 1;
-      const row = el("div", "kill-feed-item hud-panel rounded-xl px-3 py-2 text-[0.66rem] font-semibold text-slate-200");
-      row.style.opacity = String(opacity);
-      const killer = el("span", "text-ion-200", item.killer);
-      const sep = el("span", "mx-1.5 text-slate-500", item.isAssist ? "assist" : "→");
-      const victim = el("span", "text-alert-400", item.victim);
-      const weapon = el("span", "ml-2 text-[0.56rem] uppercase tracking-[0.12em] text-slate-500", shortWeapon(item.weapon));
-      row.append(killer, sep, victim, weapon);
-      feed.append(row);
+      }
     }
   }
 
-  function setSensor(state: GameState | null, sessionId: string): void {
-    clear(sensorArrows);
-    if (!state || !sessionId) return;
-    const local = state.players.get(sessionId);
-    if (!local || !local.isAlive) return;
-    const rivals: { dx: number; dy: number; dist: number }[] = [];
+  function setFeed(state: GameState, sessionId: string): void {
+    const now = performance.now();
+    if (feedSeen.size > 256) {
+      // Only entries still in the synced feed can reappear; forget the rest.
+      const live = new Set<string>();
+      state.killFeed.forEach((entry) => live.add(feedKey(entry)));
+      for (const key of feedSeen) if (!live.has(key)) feedSeen.delete(key);
+    }
+    state.killFeed.forEach((entry) => {
+      const key = feedKey(entry);
+      if (feedSeen.has(key)) return;
+      feedSeen.add(key);
+      const isLocalKiller = entry.killerId === sessionId;
+      const isLocalVictim = entry.victimId === sessionId;
+      const edge = isLocalKiller ? "border-l-signal" : isLocalVictim ? "border-l-damage" : entry.killerId ? "border-l-rival" : "border-l-edge";
+      const node = el("div", `kill-feed-item flex h-9 items-center gap-2.5 border-l-[3px] ${edge} bg-void/85 px-3 text-base font-semibold`);
+      const killer = entry.killerId ? formatPlayerName({ name: entry.killerName, isBot: state.players.get(entry.killerId)?.isBot }) : "La arena";
+      const victim = formatPlayerName({ name: entry.victimName, isBot: state.players.get(entry.victimId)?.isBot });
+      node.append(
+        el("span", `truncate ${isLocalKiller ? "text-signal" : "text-ink"}`, killer),
+        el("span", "font-display shrink-0 border border-edge px-1.5 text-[0.8rem] font-bold uppercase tracking-[0.12em] text-dim", entry.isAssist ? "Asist." : weaponShort(entry.weapon)),
+        el("span", `truncate ${isLocalVictim ? "text-damage" : "text-ink"}`, victim),
+      );
+      feedItems.push({ key, born: now, node });
+      feed.append(node);
+    });
+    pruneFeed(now);
+  }
+
+  function pruneFeed(now: number): void {
+    const ttl = MATCH_CONFIG.killFeedLifetimeSeconds * 1000;
+    while (feedItems.length > MATCH_CONFIG.maxKillFeedEntries || (feedItems[0] && now - feedItems[0].born > ttl)) {
+      feedItems.shift()!.node.remove();
+    }
+    for (const item of feedItems) {
+      const age = now - item.born;
+      item.node.style.opacity = age > ttl - 500 ? String(clamp((ttl - age) / 500, 0, 1)) : "1";
+    }
+  }
+
+  function setStreaks(state: GameState, sessionId: string): void {
+    state.players.forEach((p) => {
+      const prev = streaks.get(p.id) ?? 0;
+      streaks.set(p.id, p.killStreak);
+      if (p.killStreak > prev && p.killStreak >= STREAK_BANNER_MIN) {
+        bannerTag.textContent = `Racha ×${p.killStreak}`;
+        bannerText.textContent = p.id === sessionId ? "¡Estás imparable!" : `${formatPlayerName(p)} está imparable`;
+        bannerTag.className = `text-display px-6 py-1.5 text-xl text-void ${p.id === sessionId ? "bg-signal" : "bg-rival"}`;
+        banner.classList.remove("hidden");
+        banner.classList.add("flex");
+        window.clearTimeout(bannerTimer);
+        bannerTimer = window.setTimeout(() => {
+          banner.classList.add("hidden");
+          banner.classList.remove("flex");
+        }, STREAK_BANNER_MS);
+      }
+    });
+  }
+
+  function setSensor(state: GameState, player: PlayerState | undefined, sessionId: string): void {
+    clear(sensor);
+    if (!player || !player.isAlive) return;
+    const rivals: { x: number; y: number; proximity: number; ally: boolean }[] = [];
+    const isTdm = state.mode === GameMode.TDM;
     state.players.forEach((p) => {
       if (p.id === sessionId || !p.isAlive || !p.connected) return;
-      const dx = p.x - local.x;
-      const dy = p.y - local.y;
+      const dx = p.x - player.x;
+      const dy = p.y - player.y;
       const dist = Math.hypot(dx, dy);
       if (dist < 1) return;
-      rivals.push({ dx, dy, dist });
+      rivals.push({ x: p.x, y: p.y, proximity: 1 - clamp(dist / SENSOR_RANGE, 0, 1), ally: isTdm && p.team === player.team });
     });
-    rivals.sort((a, b) => a.dist - b.dist);
-    const maxDist = 1200;
+    rivals.sort((a, b) => b.proximity - a.proximity);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const camX = cameraView.ready ? cameraView.x : player.x;
+    const camY = cameraView.ready ? cameraView.y : player.y;
+    const inset = SENSOR_EDGE_INSET;
     for (const r of rivals.slice(0, 6)) {
-      const angle = Math.atan2(r.dy, r.dx);
-      const proximity = 1 - clamp(r.dist / maxDist, 0, 1);
-      const size = 10 + proximity * 10;
-      const alpha = 0.18 + proximity * 0.72;
-      const radius = 140;
-      const x = Math.cos(angle) * radius;
-      const y = Math.sin(angle) * radius;
-      const arrow = el("div", "enemy-sensor-arrow absolute left-1/2 top-1/2");
-      arrow.style.width = `${size}px`;
-      arrow.style.height = `${size}px`;
-      arrow.style.opacity = String(alpha);
-      arrow.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) rotate(${angle + Math.PI / 2}rad)`;
-      arrow.style.borderLeft = `${size * 0.45}px solid transparent`;
-      arrow.style.borderRight = `${size * 0.45}px solid transparent`;
-      arrow.style.borderBottom = `${size}px solid rgba(251, 113, 133, ${0.65 + proximity * 0.35})`;
-      arrow.style.filter = `drop-shadow(0 0 ${4 + proximity * 8}px rgba(251,113,133,${0.5 + proximity * 0.4}))`;
-      sensorArrows.append(arrow);
+      if (r.ally) continue;
+      // Screen position of the rival relative to the screen centre.
+      const sx = r.x - camX;
+      const sy = r.y - camY;
+      if (Math.abs(sx) < w / 2 - SENSOR_ONSCREEN_MARGIN && Math.abs(sy) < h / 2 - SENSOR_ONSCREEN_MARGIN) continue;
+      const angle = Math.atan2(sy, sx);
+      // Slide along the ray from the centre until it meets the inset frame.
+      const halfW = w / 2 - inset;
+      const halfH = h / 2 - inset;
+      const t = Math.min(halfW / Math.max(Math.abs(Math.cos(angle)), 1e-6), halfH / Math.max(Math.abs(Math.sin(angle)), 1e-6));
+      const size = 12 + r.proximity * 12;
+      const arrow = el("div", "absolute left-1/2 top-1/2 h-0 w-0");
+      arrow.style.transform = `translate(-50%, -50%) translate(${Math.cos(angle) * t}px, ${Math.sin(angle) * t}px) rotate(${angle + Math.PI / 2}rad)`;
+      arrow.style.borderLeft = `${size * 0.5}px solid transparent`;
+      arrow.style.borderRight = `${size * 0.5}px solid transparent`;
+      arrow.style.borderBottom = `${size}px solid var(--color-rival)`;
+      arrow.style.opacity = String(0.35 + r.proximity * 0.65);
+      sensor.append(arrow);
     }
   }
 
-  // periodic feed fade refresh
+  // Fade/expire kill-feed rows between state patches.
   window.setInterval(() => {
-    if (root.classList.contains("hidden")) return;
-    // just re-render feed opacities by trimming expired items; state is re-applied on next update
-    const now = performance.now();
-    const ttl = MATCH_CONFIG.killFeedLifetimeSeconds * 1000;
-    let changed = false;
-    for (let i = feedItems.length - 1; i >= 0; i--) {
-      if (now - feedItems[i].born > ttl) { feedItems.splice(i, 1); changed = true; }
-    }
-    if (changed) { lastFeedSig = ""; }
-  }, 250);
+    if (!root.classList.contains("hidden")) pruneFeed(performance.now());
+  }, 200);
 
   return {
     element: root,
     update(snapshot) {
-      setTimer(snapshot.state);
-      setLeaderboard(snapshot.state, snapshot.sessionId);
-      setVitals(snapshot.state, snapshot.sessionId);
-      setLoadout(snapshot.state, snapshot.sessionId);
-      setFeed(snapshot.state);
-      setSensor(snapshot.state, snapshot.sessionId);
+      const state = snapshot.state;
+      if (!state) return;
+      const player = snapshot.sessionId ? state.players.get(snapshot.sessionId) : undefined;
+      setScoreboard(state);
+      setLeaderboard(state, snapshot.sessionId);
+      setVitals(state, player);
+      setLoadout(state, player);
+      setFeed(state, snapshot.sessionId);
+      setStreaks(state, snapshot.sessionId);
+      setSensor(state, player, snapshot.sessionId);
     },
     setVisible(visible) {
       root.classList.toggle("hidden", !visible);
+      if (!visible) {
+        lastHealth = -1;
+        vignette.style.opacity = "0";
+      }
     },
   };
 }
-

@@ -571,9 +571,11 @@ async function scenarioTdm() {
     if (enemyBot) {
       const enemyTeam = playerOf(bots[0].room, enemyBot.room.sessionId).team;
       const beforeTeamScore = teamScores(bots[0].room).get(enemyTeam) ?? 0;
+      // Any weapon will do here: on the big map the shots often break a crate
+      // on the way and the bot picks up its drop.
       bots[0].startCombat(
         () => playerOf(bots[0].room, enemyBot.room.sessionId),
-        { desiredWeapon: ALL_WEAPON_IDS[0], useSkill: false },
+        { useSkill: false },
       );
       await waitFor(
         "TDM enemy kill and team score",
@@ -584,7 +586,7 @@ async function scenarioTdm() {
             (teamScores(bots[0].room).get(killer.team) ?? 0) > beforeTeamScore
           );
         },
-        30000,
+        45000,
       );
       bots[0].stop();
       check(

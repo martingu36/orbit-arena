@@ -10,6 +10,17 @@
 # Safe to re-run: every step checks what already exists.
 set -euo pipefail
 
+# A fresh Ubuntu VPS runs unattended-upgrades for a while after boot; wait
+# for it (and any other apt/dpkg run) instead of failing on the dpkg lock.
+wait_for_apt() {
+  local waited=0
+  while pgrep -x apt-get >/dev/null || pgrep -x dpkg >/dev/null || pgrep -f unattended-upgr >/dev/null; do
+    if (( waited % 30 == 0 )); then echo "    waiting for another apt/dpkg process to finish (${waited}s)..."; fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
 main() {
   if [[ $EUID -ne 0 ]]; then
     echo "Run as root (sudo)." >&2
@@ -28,13 +39,15 @@ main() {
 
   echo "==> System packages"
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -y
-  apt-get install -y ca-certificates curl git nginx certbot python3-certbot-nginx ufw
+  wait_for_apt
+  apt-get -o DPkg::Lock::Timeout=900 update -y
+  apt-get -o DPkg::Lock::Timeout=900 install -y ca-certificates curl git nginx certbot python3-certbot-nginx ufw
 
   if ! command -v node >/dev/null 2>&1 || [[ "$(node -v)" != v24.* ]]; then
     echo "==> Node.js 24"
+    wait_for_apt
     curl -fsSL https://deb.nodesource.com/setup_24.x | bash -
-    apt-get install -y nodejs
+    apt-get -o DPkg::Lock::Timeout=900 install -y nodejs
   fi
 
   echo "==> User '${app_user}'"

@@ -31,10 +31,16 @@ interface OrbitRoomWindow {
   orbitRoom?: GameRoom | null;
 }
 
+const UNREACHABLE = "No se pudo conectar con el servidor de la arena.";
+
 function describeError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  if (typeof error === "string") return error;
-  return "Could not reach the arena server.";
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  if (!message) return UNREACHABLE;
+  // Browser/network failures arrive in English; show them in the UI language.
+  if (/fetch|network|websocket|econnrefused|offline|timed? ?out/i.test(message)) return UNREACHABLE;
+  if (/not found|no rooms? found|invalid room/i.test(message)) return "No existe ninguna sala con ese código.";
+  if (/full|locked/i.test(message)) return "La sala está llena.";
+  return message;
 }
 
 function publishRoom(room: GameRoom | null): void {
@@ -124,7 +130,7 @@ class GameSession {
           this.notify();
         }),
         client.onError((message) => {
-          this.error = message || "The arena server reported an error.";
+          this.error = message || "El servidor de la arena ha devuelto un error.";
           this.status = "error";
           this.notify();
         }),
@@ -140,7 +146,7 @@ class GameSession {
             this.error = null;
           } else {
             this.status = "error";
-            this.error = reason || "Disconnected from the arena.";
+            this.error = reason || "Se ha perdido la conexión con la arena.";
           }
           this.notify();
         }),

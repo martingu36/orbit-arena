@@ -1,10 +1,11 @@
 import {
   ALL_CHASSIS_IDS,
   ALL_GAME_MODES,
-  CHASSIS_SOCKET_SLOTS,
   CHASSIS_STATS,
   ChassisId,
   GameMode,
+  MATCH_CONFIG,
+  MatchPhase,
   MODE_RULES,
   PLAYER_NAME,
   ROOM_CODE,
@@ -14,7 +15,10 @@ import {
   type PlayerState,
   formatPlayerName,
 } from "shared";
+import { audioEngine } from "../audio/index";
+import { chassisSvg } from "./chassis-art";
 import { clear, copyText, el } from "./dom";
+import { CHASSIS_ROLE, CHASSIS_TRAIT, MODE_NAME, modeName, modeSummary, pilots, socketSummary, teamName } from "./i18n";
 import { session, type JoinOptions, type SessionSnapshot } from "./session";
 
 export interface EntryView {
@@ -28,277 +32,322 @@ export interface EntryView {
 
 const STORAGE_KEY = "orbit-arena.nickname";
 const CHASSIS_KEY = "orbit-arena.chassis";
-const STEP_LANDING = 0;
-const STEP_MODE = 1;
+const MODE_KEY = "orbit-arena.mode";
 
-function readStoredNickname(): string {
-  try { return window.localStorage.getItem(STORAGE_KEY) ?? ""; } catch { return ""; }
+function readStored(key: string): string {
+  try { return window.localStorage.getItem(key) ?? ""; } catch { return ""; }
 }
-function writeStoredNickname(value: string): void {
-  try { window.localStorage.setItem(STORAGE_KEY, value); } catch { /* noop */ }
+function writeStored(key: string, value: string): void {
+  try { window.localStorage.setItem(key, value); } catch { /* storage unavailable */ }
 }
 function readStoredChassis(): ChassisId {
-  try {
-    const n = Number(window.localStorage.getItem(CHASSIS_KEY));
-    return ALL_CHASSIS_IDS.includes(n as ChassisId) ? (n as ChassisId) : ChassisId.Standard;
-  } catch { return ChassisId.Standard; }
+  const n = Number(readStored(CHASSIS_KEY));
+  return ALL_CHASSIS_IDS.includes(n as ChassisId) ? (n as ChassisId) : ChassisId.Standard;
 }
-function writeStoredChassis(value: ChassisId): void {
-  try { window.localStorage.setItem(CHASSIS_KEY, String(value)); } catch { /* noop */ }
+function readStoredMode(): GameMode {
+  const n = Number(readStored(MODE_KEY));
+  return ALL_GAME_MODES.includes(n as GameMode) ? (n as GameMode) : GameMode.FFA;
 }
 function randomCallsign(): string {
-  return `Pilot-${Math.floor(100 + Math.random() * 900)}`;
+  return `Piloto-${Math.floor(100 + Math.random() * 900)}`;
 }
-function modeBlurb(mode: GameMode): string {
-  const r = MODE_RULES[mode];
-  if (mode === GameMode.TDM) return `${r.minPlayers}-${r.maxPlayers} players • Blue vs Red • ${r.killLimit} kills`;
-  if (mode === GameMode.GunGame) return `${r.minPlayers}-${r.maxPlayers} players • weapon race • ${r.killLimit} tiers`;
-  return `${r.minPlayers}-${r.maxPlayers} players • every Orbiter for itself • ${r.killLimit} kills`;
+
+/** Stat bars are relative to the best chassis in each column. */
+const STAT_MAX = {
+  hp: Math.max(...ALL_CHASSIS_IDS.map((id) => CHASSIS_STATS[id].maxHealth)),
+  speed: Math.max(...ALL_CHASSIS_IDS.map((id) => CHASSIS_STATS[id].maxSpeed)),
+  accel: Math.max(...ALL_CHASSIS_IDS.map((id) => CHASSIS_STATS[id].acceleration)),
+  mass: Math.max(...ALL_CHASSIS_IDS.map((id) => CHASSIS_STATS[id].mass)),
+};
+
+const MODE_DOT: Record<GameMode, string> = {
+  [GameMode.FFA]: "bg-signal",
+  [GameMode.TDM]: "bg-rival",
+  [GameMode.GunGame]: "bg-hazard",
+};
+
+const BTN_GHOST = "h-11 border border-edge px-4 font-display text-[0.95rem] font-bold uppercase tracking-[0.12em] text-ink-soft transition hover:border-edge-strong hover:text-ink disabled:cursor-wait disabled:opacity-50";
+const BTN_OUTLINE_SIGNAL = "h-11 border border-signal px-4 font-display text-[0.95rem] font-bold uppercase tracking-[0.12em] text-signal transition hover:bg-signal/10 disabled:cursor-not-allowed disabled:opacity-40";
+const FIELD = "w-full border border-edge bg-panel text-ink outline-none transition placeholder:text-dim focus:border-signal disabled:opacity-60";
+
+/** Decorative octagonal arena behind the hangar (the live scene appears in the lobby). */
+function arenaBackdrop(): HTMLElement {
+  const wrap = el("div", "pointer-events-none absolute inset-0 hidden overflow-hidden lg:block");
+  wrap.setAttribute("aria-hidden", "true");
+  wrap.innerHTML = `<svg class="absolute left-[36rem] top-1/2 h-[118%] -translate-y-1/2" viewBox="-400 -400 800 800" fill="none">
+    <circle r="392" stroke="#3fe0f0" stroke-opacity="0.12" stroke-width="18"/>
+    <polygon points="-160,-380 160,-380 380,-160 380,160 160,380 -160,380 -380,160 -380,-160" fill="#121821" stroke="#2a3644" stroke-width="2"/>
+    <polygon points="-105,-250 105,-250 250,-105 250,105 105,250 -105,250 -250,105 -250,-105" stroke="#1f2833" stroke-width="2"/>
+    <path d="M0 -380V380M-380 0H380" stroke="#1a222d" stroke-width="2"/>
+    <circle r="392" stroke="#3fe0f0" stroke-opacity="0.55" stroke-width="2"/>
+    <circle r="402" stroke="#3fe0f0" stroke-opacity="0.18" stroke-dasharray="4 10"/>
+    <circle cx="-180" cy="-170" r="22" fill="#19212c" stroke="#2a3644" stroke-width="2"/>
+    <circle cx="180" cy="170" r="22" fill="#19212c" stroke="#2a3644" stroke-width="2"/>
+    <circle cx="195" cy="-185" r="16" fill="#3a1d17" stroke="#ff8a2a" stroke-opacity="0.7" stroke-width="2"/>
+  </svg>`;
+  return wrap;
 }
-function chassisRole(id: ChassisId): string {
-  if (id === ChassisId.Scout) return "Agile";
-  if (id === ChassisId.Heavy) return "Tank";
-  return "Balanced";
-}
-function socketLabel(id: ChassisId): string {
-  const slots = CHASSIS_SOCKET_SLOTS[id];
-  const counts = { Front: 0, Side: 0, Rear: 0 };
-  for (const s of slots) {
-    if (s === 0) counts.Front += 1;
-    else if (s === 1 || s === 2) counts.Side += 1;
-    else counts.Rear += 1;
+
+function controlsPanel(onClose: () => void): HTMLElement {
+  const panel = el("div", "absolute right-6 top-20 z-20 hidden w-[22rem] max-w-[calc(100vw-3rem)] border border-edge bg-panel p-5 shadow-2xl");
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "Cómo se juega");
+  const head = el("div", "mb-3 flex items-center justify-between");
+  head.append(el("h2", "text-display m-0 text-xl", "Cómo se juega"));
+  const close = el("button", "grid h-9 w-9 place-items-center border border-edge text-ink-soft hover:text-ink", "✕") as HTMLButtonElement;
+  close.type = "button";
+  close.setAttribute("aria-label", "Cerrar");
+  close.addEventListener("click", onClose);
+  head.append(close);
+  const list = el("dl", "m-0 grid grid-cols-[7.5rem_1fr] gap-x-3 gap-y-2 text-sm");
+  const rows: Array<[string, string]> = [
+    ["W A S D", "Mover el robot"],
+    ["Ratón", "Apuntar"],
+    ["Clic izquierdo", "Disparar"],
+    ["Espacio / clic dcho.", "Habilidad (impulso del Scout)"],
+  ];
+  for (const [key, what] of rows) {
+    list.append(el("dt", "numeric text-xs font-bold text-signal", key), el("dd", "m-0 text-ink-soft", what));
   }
-  const parts: string[] = [];
-  if (counts.Front) parts.push(`${counts.Front} Front`);
-  if (counts.Side) parts.push(`${counts.Side} Side`);
-  if (counts.Rear) parts.push(`${counts.Rear} Rear`);
-  return parts.join(" · ");
+  panel.append(
+    head,
+    list,
+    el("p", "mt-4 mb-0 text-sm leading-relaxed text-muted", "Cada choque cuenta: la masa decide quién sale despedido. Rompe cajas para conseguir armas y revienta barriles cerca de tus rivales."),
+  );
+  return panel;
 }
 
 export function createEntryView(onJoin: (options: JoinOptions) => void): EntryView {
-  const root = el("section", "entry-backdrop absolute inset-0 z-30 flex items-center justify-center px-4 py-6 ui-interactive overflow-y-auto");
-  const panel = el("div", "entry-panel scanlines relative my-auto w-full max-w-[58rem] overflow-hidden rounded-[2rem] border border-ion-400/20 bg-void-900/85 p-1");
-  const inner = el("div", "rounded-[1.8rem] border border-white/5 bg-gradient-to-b from-void-800/90 via-void-900/95 to-void-950/95 px-6 pb-6 pt-7 sm:px-8");
+  const root = el("section", "entry-backdrop absolute inset-0 z-30 overflow-y-auto bg-void ui-interactive");
+  root.setAttribute("aria-label", "Hangar");
+  const backdrop = arenaBackdrop();
 
-  const header = el("div", "flex flex-wrap items-start justify-between gap-4");
-  const titleBlock = el("div");
-  titleBlock.append(
-    el("div", "mb-3 inline-flex items-center gap-2 rounded-full border border-ion-400/20 bg-ion-400/10 px-3 py-1 text-[0.62rem] font-semibold uppercase tracking-[0.28em] text-ion-200", "Orbital broadcast live"),
-  );
-  const title = el("h1", "text-4xl font-black uppercase tracking-[0.1em] text-white sm:text-5xl");
-  title.append(el("span", "text-ion-300", "Orbit"), document.createTextNode(" Arena"));
-  titleBlock.append(title, el("p", "mt-2 max-w-xl text-sm leading-relaxed text-slate-400", "Pick a chassis, choose a mode, and enter The Ring. Server-authoritative. No excuses."));
-  const mark = el("div", "orbit-mark mt-1 grid h-14 w-14 shrink-0 place-items-center rounded-full border border-ion-300/40 bg-ion-400/10 text-xl font-black text-ion-200", "O");
-  header.append(titleBlock, mark);
+  // ── Top bar ──────────────────────────────────────────────────────────────
+  const topBar = el("header", "relative z-10 flex min-h-[4.5rem] flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line bg-void/85 px-6 py-3 lg:px-10");
+  const brand = el("div", "flex items-center gap-4");
+  const mark = el("div", "hazard-stripes chamfer-sm h-8 w-8 shrink-0");
+  mark.setAttribute("aria-hidden", "true");
+  const title = el("h1", "text-display m-0 whitespace-nowrap text-[1.75rem] leading-none");
+  title.append(document.createTextNode("Orbit "), el("span", "text-signal", "Arena"));
+  brand.append(mark, title, el("span", "text-label hidden border-l border-edge pl-4 sm:inline", "Liga orbital"));
+  const tools = el("div", "flex gap-2");
+  const helpBtn = el("button", BTN_GHOST, "Cómo se juega") as HTMLButtonElement;
+  helpBtn.type = "button";
+  helpBtn.setAttribute("aria-expanded", "false");
+  const soundBtn = el("button", BTN_GHOST) as HTMLButtonElement;
+  soundBtn.type = "button";
+  tools.append(helpBtn, soundBtn);
+  topBar.append(brand, tools);
 
-  // stepper
-  const stepper = el("div", "mt-5 flex flex-wrap items-center gap-2 text-[0.6rem] font-bold uppercase tracking-[0.2em]");
-  const stepPills = ["Callsign & Chassis", "Mode Selection", "Lobby"].map((label, i) => {
-    const pill = el("div", "rounded-full border px-3 py-1 transition", label);
-    pill.dataset.step = String(i);
-    stepper.append(pill);
-    if (i < 2) stepper.append(el("span", "text-slate-700", "→"));
-    return pill;
-  });
+  const help = controlsPanel(() => toggleHelp(false));
+  function toggleHelp(open: boolean): void {
+    help.classList.toggle("hidden", !open);
+    helpBtn.setAttribute("aria-expanded", String(open));
+  }
+  helpBtn.addEventListener("click", () => toggleHelp(help.classList.contains("hidden")));
 
-  const statusLine = el("p", "mt-4 min-h-5 text-xs font-semibold tracking-wide text-slate-500", "");
+  function syncSound(): void {
+    const muted = audioEngine.isMuted;
+    soundBtn.textContent = muted ? "Sonido: no" : "Sonido: sí";
+    soundBtn.setAttribute("aria-pressed", String(!muted));
+  }
+  soundBtn.addEventListener("click", () => { audioEngine.toggleMuted(); syncSound(); });
+  syncSound();
+
+  // ── Hangar: setup column ─────────────────────────────────────────────────
+  const hangar = el("div", "relative z-10 grid grid-cols-[minmax(0,1fr)] gap-8 px-6 py-8 lg:grid-cols-[32.5rem_minmax(0,1fr)] lg:px-10");
+  const setup = el("div", "flex flex-col gap-6");
+
+  const nickField = el("div");
+  const nickLabel = el("label", "text-label mb-2 block", "Piloto");
+  nickLabel.htmlFor = "orbit-nickname";
+  const nickname = el("input", `${FIELD} chamfer numeric h-[3.25rem] px-4 text-lg font-bold`) as HTMLInputElement;
+  nickname.id = "orbit-nickname";
+  nickname.type = "text";
+  nickname.maxLength = PLAYER_NAME.maxLength;
+  nickname.placeholder = "Tu nombre de piloto";
+  nickname.value = readStored(STORAGE_KEY) || randomCallsign();
+  nickname.spellcheck = false;
+  nickname.autocomplete = "off";
+  nickField.append(nickLabel, nickname);
+
+  const chassisField = el("div");
+  chassisField.append(el("p", "text-label mb-2 mt-0", "Chasis"));
+  const chassisGrid = el("div", "grid grid-cols-3 gap-2");
+  chassisGrid.setAttribute("role", "group");
+  chassisGrid.setAttribute("aria-label", "Chasis");
+  chassisField.append(chassisGrid);
+
+  const modeField = el("div");
+  modeField.append(el("p", "text-label mb-2 mt-0", "Modo"));
+  const modeList = el("div", "flex flex-col gap-1.5");
+  modeList.setAttribute("role", "group");
+  modeList.setAttribute("aria-label", "Modo de juego");
+  modeField.append(modeList);
+
+  const quickBtn = el("button", "chamfer-lg flex h-[4.75rem] items-center justify-between bg-hazard px-7 text-void transition hover:bg-hazard-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-hazard disabled:cursor-wait disabled:opacity-70") as HTMLButtonElement;
+  quickBtn.type = "button";
+  const quickLabel = el("span", "text-display text-[2.1rem] leading-none", "Partida rápida");
+  quickBtn.append(quickLabel);
+  quickBtn.insertAdjacentHTML("beforeend", `<svg aria-hidden="true" width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="M5 12h13M13 6l6 6-6 6"/></svg>`);
+
+  const privateRow = el("div", "flex flex-wrap items-center gap-2.5");
+  const codeLabel = el("label", "text-label whitespace-nowrap", "Sala privada");
+  codeLabel.htmlFor = "orbit-room-code";
+  const roomCodeInput = el("input", `${FIELD} numeric h-11 min-w-0 flex-1 px-3.5 text-base uppercase tracking-[0.3em]`) as HTMLInputElement;
+  roomCodeInput.id = "orbit-room-code";
+  roomCodeInput.placeholder = "CÓDIGO";
+  roomCodeInput.maxLength = ROOM_CODE.maxLength;
+  roomCodeInput.autocomplete = "off";
+  roomCodeInput.spellcheck = false;
+  const joinCodeBtn = el("button", BTN_OUTLINE_SIGNAL, "Unirse") as HTMLButtonElement;
+  joinCodeBtn.type = "button";
+  const createBtn = el("button", BTN_GHOST, "Crear") as HTMLButtonElement;
+  createBtn.type = "button";
+  privateRow.append(codeLabel, roomCodeInput, joinCodeBtn, createBtn);
+
+  const statusLine = el("p", "m-0 min-h-5 text-sm font-semibold text-muted");
   statusLine.setAttribute("role", "status");
   statusLine.setAttribute("aria-live", "polite");
 
-  // landing step
-  const landing = el("div", "mt-5 grid gap-5 lg:grid-cols-[0.95fr_1.45fr]");
-  const nickCol = el("div", "space-y-4");
-  const nicknameLabel = el("label", "mb-2 block text-xs font-semibold uppercase tracking-[0.2em] text-slate-400", "Callsign");
-  nicknameLabel.htmlFor = "orbit-nickname";
-  const nickname = el("input", "w-full rounded-2xl border border-white/10 bg-void-950/70 px-4 py-3 text-base font-semibold text-white outline-none transition placeholder:text-slate-600 focus:border-ion-400/60 focus:ring-2 focus:ring-ion-400/20") as HTMLInputElement;
-  nickname.id = "orbit-nickname"; nickname.type = "text"; nickname.maxLength = PLAYER_NAME.maxLength; nickname.placeholder = "Enter your callsign";
-  nickname.value = readStoredNickname() || randomCallsign();
-  nickname.spellcheck = false; nickname.autocomplete = "name";
-  const nickField = el("div"); nickField.append(nicknameLabel, nickname);
-  const nextBtn = el("button", "group flex w-full items-center justify-center gap-3 rounded-2xl bg-ion-300 px-5 py-3.5 text-sm font-black uppercase tracking-[0.18em] text-void-950 transition hover:bg-ion-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ion-200/60", "Choose mode");
-  nextBtn.type = "button";
-  nextBtn.append(el("span", "text-base transition group-hover:translate-x-0.5", "→"));
-  nickCol.append(nickField, nextBtn, el("p", "text-[0.65rem] leading-relaxed text-slate-500", "Your callsign and chassis are sent to the server on join. Stats come from shared contracts."));
+  setup.append(nickField, chassisField, modeField, quickBtn, privateRow, statusLine);
 
-  const chassisCol = el("div");
-  chassisCol.append(el("p", "mb-2 block text-xs font-semibold uppercase tracking-[0.2em] text-slate-400", "Base chassis"));
-  const chassisGrid = el("div", "grid gap-3 sm:grid-cols-3");
-  const chassisCards = new Map<ChassisId, HTMLButtonElement>();
+  // ── Hangar: chassis showcase ─────────────────────────────────────────────
+  const showcase = el("div", "relative flex min-h-[30rem] flex-col items-center justify-center gap-6 lg:min-h-[44rem]");
+  const robot = el("div", "grid h-[16rem] w-[16rem] place-items-center sm:h-[22rem] sm:w-[22rem] lg:-translate-x-16 lg:-translate-y-20");
+  const card = el("div", "w-full max-w-[22rem] border border-edge bg-panel/95 px-5 py-5 lg:absolute lg:bottom-6 lg:right-0");
+  showcase.append(robot, card);
+  hangar.append(setup, showcase);
+
+  // ── Lobby ────────────────────────────────────────────────────────────────
+  const lobby = el("div", "relative z-10 mx-auto hidden w-full max-w-5xl px-6 py-8");
+  const lobbyHead = el("div", "flex flex-wrap items-end justify-between gap-4");
+  const lobbyTitles = el("div");
+  const lobbyKicker = el("p", "text-label m-0", "Sala de espera");
+  const lobbyTitle = el("h2", "text-display m-0 mt-1 text-5xl leading-none", "");
+  lobbyTitles.append(lobbyKicker, lobbyTitle);
+  const roomBox = el("div", "hidden items-center gap-3 border border-edge bg-panel px-4 py-2.5");
+  const roomCodeValue = el("span", "numeric text-xl font-bold tracking-[0.25em] text-ink", "—");
+  const roomCopyBtn = el("button", `${BTN_GHOST} h-9 text-sm`, "Copiar") as HTMLButtonElement;
+  roomCopyBtn.type = "button";
+  roomBox.append(el("span", "text-label", "Código"), roomCodeValue, roomCopyBtn);
+  lobbyHead.append(lobbyTitles, roomBox);
+
+  const lobbyStatus = el("div", "mt-6 flex flex-wrap items-center justify-between gap-4 border border-edge bg-panel/95 px-5 py-4");
+  const statusMain = el("div", "flex items-center gap-4");
+  const countdown = el("div", "numeric hidden min-w-[4rem] bg-hazard px-3 py-1 text-center text-4xl font-bold text-void", "3");
+  const statusTexts = el("div");
+  const lobbyState = el("p", "text-display m-0 text-2xl", "");
+  const lobbyDetail = el("p", "m-0 mt-0.5 text-sm text-muted", "");
+  statusTexts.append(lobbyState, lobbyDetail);
+  statusMain.append(countdown, statusTexts);
+  const lobbyLeave = el("button", BTN_GHOST, "Abandonar sala") as HTMLButtonElement;
+  lobbyLeave.type = "button";
+  lobbyStatus.append(statusMain, lobbyLeave);
+  lobbyStatus.setAttribute("aria-live", "polite");
+
+  const roster = el("div", "mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4");
+  lobby.append(lobbyHead, lobbyStatus, roster);
+
+  root.append(backdrop, topBar, help, hangar, lobby);
+
+  // ── State ────────────────────────────────────────────────────────────────
   let selectedChassis = readStoredChassis();
+  let selectedMode = readStoredMode();
+  let busy = false;
+  let lobbyVisible = false;
+  let warmupEndsAt = 0;
+  let countdownTimer = 0;
 
-  function renderChassisCards(): void {
+  function renderChassis(): void {
     clear(chassisGrid);
-    chassisCards.clear();
     for (const id of ALL_CHASSIS_IDS) {
-      const stats = CHASSIS_STATS[id];
-      const selected = id === selectedChassis;
-      const btn = el("button", `group relative rounded-2xl border p-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ion-300/50 ${selected ? "border-ion-400/60 bg-ion-400/10 shadow-[0_0_28px_-10px_rgba(34,211,238,0.55)]" : "border-white/8 bg-white/[0.03] hover:border-white/20 hover:bg-white/[0.06]"}`) as HTMLButtonElement;
+      const on = id === selectedChassis;
+      const btn = el("button", `chamfer flex h-16 flex-col items-start justify-center border px-3.5 text-left transition ${on ? "border-signal bg-signal-deep" : "border-edge bg-panel hover:border-edge-strong"}`) as HTMLButtonElement;
       btn.type = "button";
-      const top = el("div", "flex items-start justify-between gap-2");
-      top.append(
-        el("div", "", ""),
+      btn.setAttribute("aria-pressed", String(on));
+      btn.disabled = busy;
+      btn.append(
+        el("span", `text-display text-[1.35rem] leading-tight ${on ? "text-signal" : "text-ink"}`, CHASSIS_STATS[id].displayName),
+        el("span", "text-[0.8rem] text-dim", CHASSIS_ROLE[id]),
       );
-      const nameWrap = top.firstElementChild as HTMLElement;
-      nameWrap.append(
-        el("span", "block text-sm font-black uppercase tracking-[0.12em] text-white", stats.displayName),
-        el("span", "mt-0.5 block text-[0.58rem] font-bold uppercase tracking-[0.18em] text-ion-200", chassisRole(id)),
-      );
-      top.append(el("span", `grid h-5 w-5 place-items-center rounded-full text-[0.65rem] font-black ${selected ? "bg-ion-300 text-void-950" : "border border-white/10 text-transparent"}`, "✓"));
-      const statGrid = el("div", "mt-3 grid grid-cols-2 gap-x-2 gap-y-1 text-[0.6rem]");
-      const stat = (label: string, value: string) => {
-        const row = el("div", "flex items-baseline justify-between gap-2 border-b border-white/5 pb-1");
-        row.append(el("span", "uppercase tracking-[0.12em] text-slate-500", label), el("span", "font-mono font-bold text-slate-200", value));
-        return row;
-      };
-      statGrid.append(stat("HP", String(stats.maxHealth)), stat("Speed", String(stats.maxSpeed)), stat("Mass", stats.mass.toFixed(1)), stat("Sockets", String(CHASSIS_SOCKET_SLOTS[id].length)));
-      const sockets = el("p", "mt-2 text-[0.58rem] font-semibold uppercase tracking-[0.14em] text-slate-500", socketLabel(id));
-      const trait = el("p", "mt-2 text-[0.65rem] leading-relaxed text-slate-400", stats.trait);
-      btn.append(top, statGrid, sockets, trait);
-      btn.addEventListener("click", () => { selectedChassis = id; writeStoredChassis(id); renderChassisCards(); });
-      chassisCards.set(id, btn);
+      btn.addEventListener("click", () => {
+        selectedChassis = id;
+        writeStored(CHASSIS_KEY, String(id));
+        renderChassis();
+      });
       chassisGrid.append(btn);
     }
+    renderShowcase();
   }
-  renderChassisCards();
-  chassisCol.append(chassisGrid);
-  landing.append(nickCol, chassisCol);
 
-  // mode step
-  const modeStep = el("div", "mt-5 hidden");
-  const modeGrid = el("div", "grid gap-3 md:grid-cols-3");
-  let selectedMode: GameMode = GameMode.FFA;
-  const modeCards = new Map<GameMode, HTMLButtonElement>();
-  function renderModeCards(): void {
-    clear(modeGrid); modeCards.clear();
+  function renderShowcase(): void {
+    const stats = CHASSIS_STATS[selectedChassis];
+    robot.innerHTML = chassisSvg(selectedChassis);
+    clear(card);
+    const head = el("div", "flex items-baseline justify-between");
+    head.append(
+      el("h3", "text-display m-0 text-4xl leading-none", stats.displayName),
+      el("span", "font-display text-[0.95rem] font-bold uppercase tracking-[0.16em] text-hazard", CHASSIS_ROLE[selectedChassis]),
+    );
+    const bars = el("div", "mt-4 flex flex-col gap-3");
+    const bar = (label: string, value: number, max: number, text: string) => {
+      const row = el("div", "grid grid-cols-[6rem_1fr_3.25rem] items-center gap-2.5");
+      const track = el("span", "relative h-2 bg-line");
+      const fill = el("span", "absolute inset-y-0 left-0 bg-signal");
+      fill.style.width = `${Math.round((value / max) * 100)}%`;
+      track.append(fill);
+      row.append(el("span", "text-label text-[0.8rem]", label), track, el("span", "numeric text-right text-sm font-bold", text));
+      return row;
+    };
+    bars.append(
+      bar("Blindaje", stats.maxHealth, STAT_MAX.hp, String(stats.maxHealth)),
+      bar("Velocidad", stats.maxSpeed, STAT_MAX.speed, String(stats.maxSpeed)),
+      bar("Reacción", stats.acceleration, STAT_MAX.accel, String(stats.acceleration)),
+      bar("Masa", stats.mass, STAT_MAX.mass, stats.mass.toFixed(1)),
+    );
+    const sockets = el("p", "m-0 mt-4 border-t border-edge pt-3 text-sm text-dim");
+    sockets.append(document.createTextNode("Anclajes: "), el("span", "text-ink", socketSummary(selectedChassis)));
+    card.append(head, el("p", "m-0 mt-3 text-[0.95rem] leading-snug text-muted", CHASSIS_TRAIT[selectedChassis]), bars, sockets);
+  }
+
+  function renderModes(): void {
+    clear(modeList);
     for (const mode of ALL_GAME_MODES) {
-      const rules = MODE_RULES[mode];
-      const selected = mode === selectedMode;
-      const btn = el("button", `rounded-2xl border p-4 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ion-300/50 ${selected ? "border-gold-400/50 bg-gold-400/10 shadow-[0_0_28px_-10px_rgba(251,191,36,0.35)]" : "border-white/8 bg-white/[0.03] hover:border-white/20"}`) as HTMLButtonElement;
+      const on = mode === selectedMode;
+      const btn = el("button", `flex h-14 items-center justify-between gap-3 border px-4 text-left transition ${on ? "border-edge-strong bg-raised" : "border-line hover:border-edge"}`) as HTMLButtonElement;
       btn.type = "button";
-      btn.append(
-        el("div", "flex items-center justify-between gap-2", ""),
-      );
-      const top = btn.firstElementChild as HTMLElement;
-      top.append(el("span", "text-sm font-black uppercase tracking-[0.14em] text-white", rules.displayName), el("span", `h-2.5 w-2.5 rounded-full ${selected ? "bg-gold-300 shadow-[0_0_10px_rgba(251,191,36,0.9)]" : "bg-white/10"}`, ""));
-      btn.append(el("p", "mt-2 text-[0.68rem] leading-relaxed text-slate-400", modeBlurb(mode)));
-      btn.append(el("p", "mt-3 text-[0.58rem] font-semibold uppercase tracking-[0.16em] text-slate-500", `Limit ${rules.scoreLimit || rules.killLimit} • ${Math.floor(rules.matchDurationSeconds / 60)}:${String(rules.matchDurationSeconds % 60).padStart(2, "0")}`));
-      btn.addEventListener("click", () => { selectedMode = mode; renderModeCards(); syncPrivateUi(); });
-      modeCards.set(mode, btn);
-      modeGrid.append(btn);
+      btn.setAttribute("aria-pressed", String(on));
+      btn.disabled = busy;
+      const left = el("span", "flex items-center gap-3");
+      left.append(el("span", `h-2.5 w-2.5 rotate-45 ${on ? MODE_DOT[mode] : "bg-edge-strong"}`), el("span", "text-display text-xl font-bold", MODE_NAME[mode]));
+      btn.append(left, el("span", "hidden text-right text-sm text-dim sm:block", modeSummary(mode)));
+      btn.addEventListener("click", () => {
+        selectedMode = mode;
+        writeStored(MODE_KEY, String(mode));
+        renderModes();
+      });
+      modeList.append(btn);
     }
-  }
-  renderModeCards();
-
-  const actionRow = el("div", "mt-5 grid gap-4 lg:grid-cols-[1fr_1fr]");
-  const quickCard = el("div", "rounded-2xl border border-ion-400/20 bg-ion-400/[0.06] p-4");
-  quickCard.append(
-    el("p", "text-xs font-black uppercase tracking-[0.2em] text-ion-200", "Quick match"),
-    el("p", "mt-1 text-[0.68rem] leading-relaxed text-slate-400", "Jump into automatic matchmaking for the selected mode."),
-  );
-  const quickBtn = el("button", "mt-4 flex w-full items-center justify-center gap-2 rounded-2xl bg-ion-300 px-5 py-3 text-sm font-black uppercase tracking-[0.16em] text-void-950 transition hover:bg-ion-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ion-200/60 disabled:cursor-wait disabled:opacity-60", "Quick match") as HTMLButtonElement;
-  quickBtn.type = "button";
-  quickCard.append(quickBtn);
-
-  const privateCard = el("div", "rounded-2xl border border-white/10 bg-white/[0.03] p-4");
-  privateCard.append(
-    el("p", "text-xs font-black uppercase tracking-[0.2em] text-white", "Private room"),
-    el("p", "mt-1 text-[0.68rem] leading-relaxed text-slate-400", "Create a room code or join an existing private lobby."),
-  );
-  const codeRow = el("div", "mt-3 flex gap-2");
-  const roomCodeInput = el("input", "min-w-0 flex-1 rounded-xl border border-white/10 bg-void-950/70 px-3 py-2 font-mono text-sm uppercase tracking-[0.18em] text-white outline-none placeholder:text-slate-600 focus:border-ion-400/50") as HTMLInputElement;
-  roomCodeInput.placeholder = "ROOM CODE"; roomCodeInput.maxLength = ROOM_CODE.maxLength;
-  const copyBtn = el("button", "rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-[0.62rem] font-bold uppercase tracking-[0.14em] text-slate-300 hover:bg-white/10", "Copy") as HTMLButtonElement;
-  copyBtn.type = "button";
-  codeRow.append(roomCodeInput, copyBtn);
-  const privateBtns = el("div", "mt-3 grid grid-cols-2 gap-2");
-  const createBtn = el("button", "rounded-xl border border-gold-400/30 bg-gold-400/10 px-3 py-2.5 text-[0.68rem] font-black uppercase tracking-[0.14em] text-gold-200 transition hover:bg-gold-400/20 disabled:cursor-wait disabled:opacity-60", "Create room") as HTMLButtonElement;
-  createBtn.type = "button";
-  const joinCodeBtn = el("button", "rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-[0.68rem] font-black uppercase tracking-[0.14em] text-white transition hover:bg-white/10 disabled:cursor-wait disabled:opacity-60", "Join code") as HTMLButtonElement;
-  joinCodeBtn.type = "button";
-  privateBtns.append(createBtn, joinCodeBtn);
-  const privateHint = el("p", "mt-2 min-h-4 text-[0.6rem] font-semibold tracking-wide text-slate-500", "");
-  privateCard.append(codeRow, privateBtns, privateHint);
-
-  actionRow.append(quickCard, privateCard);
-  const backRow = el("div", "mt-4 flex items-center justify-between gap-3");
-  const backBtn = el("button", "text-[0.68rem] font-bold uppercase tracking-[0.16em] text-slate-400 hover:text-white", "← Back") as HTMLButtonElement;
-  backBtn.type = "button";
-  backRow.append(backBtn, el("span", "text-[0.6rem] font-semibold uppercase tracking-[0.2em] text-slate-600", "WASD move • mouse aim • click fire"));
-  modeStep.append(modeGrid, actionRow, backRow);
-
-  // lobby step
-  const lobby = el("div", "mt-5 hidden");
-  const lobbyTop = el("div", "flex flex-wrap items-start justify-between gap-4 rounded-2xl border border-white/8 bg-white/[0.03] p-4");
-  const lobbyInfo = el("div");
-  const lobbyTitle = el("p", "text-sm font-black uppercase tracking-[0.14em] text-white", "Waiting lobby");
-  const lobbyMeta = el("p", "mt-1 text-[0.68rem] leading-relaxed text-slate-400", "");
-  lobbyInfo.append(lobbyTitle, lobbyMeta);
-  const roomBox = el("div", "rounded-xl border border-ion-400/20 bg-ion-400/[0.06] px-3 py-2");
-  roomBox.append(el("p", "text-[0.52rem] font-bold uppercase tracking-[0.2em] text-ion-200", "Room code"));
-  const roomCodeRow = el("div", "mt-1 flex items-center gap-2");
-  const roomCodeValue = el("span", "font-mono text-sm font-black tracking-[0.18em] text-white", "—");
-  const roomCopyBtn = el("button", "rounded-md border border-white/10 px-2 py-1 text-[0.55rem] font-bold uppercase tracking-[0.12em] text-slate-300 hover:bg-white/10", "Copy") as HTMLButtonElement;
-  roomCopyBtn.type = "button";
-  roomCodeRow.append(roomCodeValue, roomCopyBtn);
-  roomBox.append(roomCodeRow);
-  lobbyTop.append(lobbyInfo, roomBox);
-
-  const lobbyGrid = el("div", "mt-4 grid gap-4 lg:grid-cols-[1.1fr_0.9fr]");
-  const rosterCard = el("div", "rounded-2xl border border-white/8 bg-void-950/35 p-4");
-  rosterCard.append(el("p", "mb-3 text-[0.6rem] font-bold uppercase tracking-[0.24em] text-slate-400", "Connected pilots"));
-  const rosterList = el("div", "space-y-2");
-  rosterCard.append(rosterList);
-  const lobbyStatusCard = el("div", "rounded-2xl border border-gold-400/15 bg-gold-400/[0.05] p-4");
-  lobbyStatusCard.append(el("p", "text-[0.6rem] font-bold uppercase tracking-[0.24em] text-gold-200", "Match status"));
-  const lobbyStatus = el("p", "mt-2 text-lg font-black uppercase tracking-[0.08em] text-white", "Connecting...");
-  const lobbyDetail = el("p", "mt-2 text-[0.68rem] leading-relaxed text-slate-400", "");
-  const lobbyLeave = el("button", "mt-5 w-full rounded-2xl border border-white/10 bg-white/5 px-4 py-2.5 text-[0.68rem] font-bold uppercase tracking-[0.16em] text-slate-300 hover:bg-white/10", "Leave lobby") as HTMLButtonElement;
-  lobbyLeave.type = "button";
-  lobbyStatusCard.append(lobbyStatus, lobbyDetail, lobbyLeave);
-  lobbyGrid.append(rosterCard, lobbyStatusCard);
-  lobby.append(lobbyTop, lobbyGrid);
-
-  inner.append(header, stepper, statusLine, landing, modeStep, lobby);
-  panel.append(inner);
-  root.append(panel);
-
-  let busy = false;
-  let step = STEP_LANDING;
-  let lobbyVisible = false;
-
-  function setStep(next: number): void {
-    step = next;
-    landing.classList.toggle("hidden", step !== STEP_LANDING);
-    modeStep.classList.toggle("hidden", step !== STEP_MODE);
-    lobby.classList.toggle("hidden", !lobbyVisible);
-    stepPills.forEach((pill, i) => {
-      const active = (lobbyVisible ? 2 : step) === i;
-      const done = (lobbyVisible ? 2 : step) > i;
-      pill.className = `rounded-full border px-3 py-1 transition ${active ? "border-ion-400/50 bg-ion-400/10 text-ion-200" : done ? "border-white/10 bg-white/5 text-slate-300" : "border-transparent text-slate-600"}`;
-    });
   }
 
   function syncPrivateUi(): void {
-    const code = normalizeRoomCode(roomCodeInput.value);
-    joinCodeBtn.disabled = busy || code.length === 0;
-    privateHint.textContent = code ? `Join code: ${code}` : "Create generates a shareable room code.";
+    joinCodeBtn.disabled = busy || normalizeRoomCode(roomCodeInput.value).length === 0;
   }
 
   function setBusy(next: boolean): void {
     busy = next;
     nickname.disabled = next;
-    nextBtn.disabled = next;
     quickBtn.disabled = next;
     createBtn.disabled = next;
-    joinCodeBtn.disabled = next || roomCodeInput.value.trim().length === 0;
-    backBtn.disabled = next;
     roomCodeInput.disabled = next;
-    quickBtn.textContent = next ? "Connecting..." : "Quick match";
-    createBtn.textContent = next ? "Connecting..." : "Create room";
-    joinCodeBtn.textContent = next ? "Connecting..." : "Join code";
+    quickLabel.textContent = next ? "Conectando…" : "Partida rápida";
+    syncPrivateUi();
+    renderChassis();
+    renderModes();
     if (next) {
-      statusLine.textContent = "Opening a channel to the arena...";
-      statusLine.className = "mt-4 min-h-5 text-xs font-semibold tracking-wide text-ion-200";
+      statusLine.textContent = "Abriendo canal con la arena…";
+      statusLine.className = "m-0 min-h-5 text-sm font-semibold text-signal";
     }
   }
 
@@ -306,18 +355,18 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
     if (!message) {
       if (!busy) {
         statusLine.textContent = "";
-        statusLine.className = "mt-4 min-h-5 text-xs font-semibold tracking-wide text-slate-500";
+        statusLine.className = "m-0 min-h-5 text-sm font-semibold text-muted";
       }
       return;
     }
     statusLine.textContent = message;
-    statusLine.className = "mt-4 min-h-5 text-xs font-semibold tracking-wide text-alert-400";
+    statusLine.className = "m-0 min-h-5 text-sm font-semibold text-damage";
   }
 
   function normalizedName(): string {
     const name = nickname.value.trim().slice(0, PLAYER_NAME.maxLength) || randomCallsign();
     nickname.value = name;
-    writeStoredNickname(name);
+    writeStored(STORAGE_KEY, name);
     return name;
   }
 
@@ -325,95 +374,124 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
     if (busy) return;
     const name = normalizedName();
     const code = normalizeRoomCode(roomCodeInput.value);
-    if (intent === "join" && !code) {
-      setError("Enter a room code to join a private room.");
-      return;
-    }
     if (intent === "join" && !parseRoomCode(code)) {
-      setError(`Room codes are ${ROOM_CODE.minLength}-${ROOM_CODE.maxLength} letters or numbers.`);
+      setError(`El código de sala tiene entre ${ROOM_CODE.minLength} y ${ROOM_CODE.maxLength} letras o números.`);
       return;
     }
     if (intent === "create" && !parseRoomCode(code)) {
       roomCodeInput.value = generateRoomCode();
     }
     setError(null);
-    onJoin({
-      name,
-      chassis: selectedChassis,
-      mode: selectedMode,
-      intent,
-      roomCode: normalizeRoomCode(roomCodeInput.value),
-    });
+    onJoin({ name, chassis: selectedChassis, mode: selectedMode, intent, roomCode: normalizeRoomCode(roomCodeInput.value) });
   }
 
-  nextBtn.addEventListener("click", () => { normalizedName(); setStep(STEP_MODE); setError(null); });
-  backBtn.addEventListener("click", () => { if (!busy) { setStep(STEP_LANDING); setError(null); } });
   quickBtn.addEventListener("click", () => submit("quick"));
   createBtn.addEventListener("click", () => submit("create"));
   joinCodeBtn.addEventListener("click", () => submit("join"));
   roomCodeInput.addEventListener("input", () => { roomCodeInput.value = normalizeRoomCode(roomCodeInput.value); syncPrivateUi(); });
-  copyBtn.addEventListener("click", async () => {
-    const code = roomCodeInput.value.trim();
-    if (!code) { roomCodeInput.value = generateRoomCode(); syncPrivateUi(); }
-    const ok = await copyText(roomCodeInput.value.trim());
-    privateHint.textContent = ok ? "Room code copied." : "Could not copy room code.";
-  });
+  roomCodeInput.addEventListener("keydown", (e) => { if (e.key === "Enter" && !joinCodeBtn.disabled) { e.preventDefault(); submit("join"); } });
+  nickname.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); submit("quick"); } });
+  nickname.addEventListener("change", () => { normalizedName(); });
   roomCopyBtn.addEventListener("click", async () => {
     const ok = await copyText(roomCodeValue.textContent ?? "");
-    lobbyDetail.textContent = ok ? "Room code copied. Share it with other pilots." : lobbyDetail.textContent;
+    roomCopyBtn.textContent = ok ? "Copiado" : "No se pudo copiar";
+    window.setTimeout(() => { roomCopyBtn.textContent = "Copiar"; }, 1600);
   });
   lobbyLeave.addEventListener("click", () => { void session.leave(); });
-  nickname.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); nextBtn.click(); } });
+
+  // ── Lobby rendering ──────────────────────────────────────────────────────
+  function tickCountdown(): void {
+    const left = Math.max(0, Math.ceil((warmupEndsAt - performance.now()) / 1000));
+    countdown.textContent = String(left);
+    if (left <= 0) { window.clearInterval(countdownTimer); countdownTimer = 0; }
+  }
+
+  function pilotCard(p: PlayerState, isLocal: boolean, usesTeams: boolean): HTMLElement {
+    const accent = usesTeams ? (p.team === 1 ? "border-t-ally" : p.team === 2 ? "border-t-rival" : "border-t-edge") : isLocal ? "border-t-signal" : "border-t-rival";
+    const cardEl = el("div", `kill-feed-item flex items-center gap-3 border border-edge border-t-4 ${accent} bg-panel/95 px-3 py-3`);
+    const art = el("div", "h-14 w-14 shrink-0");
+    art.innerHTML = chassisSvg(p.chassis as ChassisId, isLocal ? "#3fe0f0" : p.team === 1 ? "#3d9bff" : "#ff8a2a");
+    const info = el("div", "min-w-0 flex-1");
+    info.append(
+      el("p", `m-0 truncate text-base font-bold ${isLocal ? "text-signal" : "text-ink"}`, formatPlayerName(p)),
+      el("p", "m-0 text-sm text-dim", `${CHASSIS_STATS[p.chassis as ChassisId]?.displayName ?? "Standard"}${usesTeams ? ` · ${teamName(p.team)}` : ""}`),
+    );
+    const tag = p.isBot ? ["IA", "text-dim border-edge"] : p.connected ? ["Listo", "text-signal border-signal/50"] : ["Sin señal", "text-damage border-damage/50"];
+    cardEl.append(art, info, el("span", `font-display shrink-0 border px-2 py-0.5 text-xs font-bold uppercase tracking-[0.14em] ${tag[1]}`, tag[0]));
+    return cardEl;
+  }
 
   function renderLobby(snapshot: SessionSnapshot): void {
     const state = snapshot.state;
-    const roomCode = snapshot.requestedRoomCode || snapshot.roomId || "—";
-    roomCodeValue.textContent = roomCode;
     const mode = (state?.mode ?? snapshot.mode) as GameMode;
     const rules = MODE_RULES[mode];
-    lobbyTitle.textContent = rules.displayName + " Lobby";
-    const count = state?.players.size ?? 0;
-    lobbyMeta.textContent = `${count}/${rules.maxPlayers} pilots connected • ${rules.minPlayers} needed to start • ${Math.floor(rules.matchDurationSeconds / 60)} min match`;
-    lobbyStatus.textContent = state ? (state.phase === 1 ? "Warm-up" : "Waiting for pilots") : "Connecting...";
-    lobbyDetail.textContent = state
-      ? count < rules.minPlayers
-        ? `Waiting for ${rules.minPlayers - count} more pilot(s). Match starts when minimum players are reached.`
-        : "Minimum players reached. The server will start the match."
-      : "Syncing room state...";
+    lobbyTitle.textContent = modeName(mode);
+    const code = snapshot.requestedRoomCode;
+    roomBox.classList.toggle("hidden", !code);
+    roomBox.classList.toggle("flex", !!code);
+    roomCodeValue.textContent = code || "—";
 
-    clear(rosterList);
-    if (!state) {
-      rosterList.append(el("p", "text-[0.68rem] text-slate-500", "No state yet."));
-      return;
+    const count = state?.players.size ?? 0;
+    const warmup = state?.phase === MatchPhase.Warmup;
+    if (warmup && warmupEndsAt === 0) {
+      warmupEndsAt = performance.now() + MATCH_CONFIG.warmupSeconds * 1000;
+      tickCountdown();
+      countdownTimer = window.setInterval(tickCountdown, 200);
+    } else if (!warmup && warmupEndsAt !== 0) {
+      warmupEndsAt = 0;
+      window.clearInterval(countdownTimer);
+      countdownTimer = 0;
     }
+    countdown.classList.toggle("hidden", !warmup);
+    if (!state) {
+      lobbyState.textContent = "Conectando…";
+      lobbyDetail.textContent = "Sincronizando la sala.";
+    } else if (warmup) {
+      lobbyState.textContent = "¡A la arena!";
+      lobbyDetail.textContent = `${pilots(count)} listos · ${Math.round(rules.matchDurationSeconds / 60)} min de combate`;
+    } else {
+      const missing = Math.max(0, rules.minPlayers - count);
+      lobbyState.textContent = `Esperando pilotos · ${count}/${rules.maxPlayers}`;
+      lobbyDetail.textContent = missing > 0
+        ? `Falta ${pilots(missing)} para empezar.`
+        : "Mínimo alcanzado: el servidor arrancará la partida.";
+    }
+
+    clear(roster);
+    if (!state) return;
     const players: PlayerState[] = [];
     state.players.forEach((p) => players.push(p));
-    players.sort((a, b) => a.name.localeCompare(b.name));
-    for (const p of players) {
-      const row = el("div", "flex items-center justify-between gap-3 rounded-xl border border-white/5 bg-white/[0.03] px-3 py-2");
-      const left = el("div", "min-w-0");
-      left.append(
-        el("p", "truncate text-sm font-bold text-white", formatPlayerName(p)),
-        el("p", "text-[0.58rem] font-semibold uppercase tracking-[0.14em] text-slate-500", `${CHASSIS_STATS[p.chassis as ChassisId]?.displayName ?? "Standard"}${rules.usesTeams ? ` • ${p.team === 1 ? "Blue" : p.team === 2 ? "Red" : "Unassigned"}` : ""}`),
-      );
-      const right = el("span", `rounded-full px-2 py-1 text-[0.55rem] font-bold uppercase tracking-[0.14em] ${p.isBot ? "bg-white/5 text-slate-400" : p.connected ? "bg-ion-400/10 text-ion-200" : "bg-alert-400/10 text-alert-400"}`, p.isBot ? "AI" : p.connected ? "Ready" : "Link lost");
-      row.append(left, right);
-      rosterList.append(row);
-    }
+    players.sort((a, b) => Number(b.id === snapshot.sessionId) - Number(a.id === snapshot.sessionId) || a.team - b.team || a.name.localeCompare(b.name));
+    for (const p of players) roster.append(pilotCard(p, p.id === snapshot.sessionId, rules.usesTeams));
+  }
+
+  function setLobbyMode(on: boolean): void {
+    lobbyVisible = on;
+    lobby.classList.toggle("hidden", !on);
+    hangar.classList.toggle("hidden", on);
+    backdrop.classList.toggle("lg:block", !on);
+    // In the lobby the live arena scene shows through.
+    root.classList.toggle("bg-void", !on);
+    root.classList.toggle("bg-void/55", on);
+    if (on) toggleHelp(false);
   }
 
   syncPrivateUi();
-  setStep(STEP_LANDING);
+  renderChassis();
+  renderModes();
 
   return {
     element: root,
     setBusy,
     setError,
-    focus: () => { nickname.focus(); nickname.select(); },
-    showLobby: (snapshot) => { lobbyVisible = true; renderLobby(snapshot); setStep(step); lobby.classList.remove("hidden"); landing.classList.add("hidden"); modeStep.classList.add("hidden"); },
-    hideLobby: () => { lobbyVisible = false; lobby.classList.add("hidden"); setStep(step); },
+    focus: () => { if (!lobbyVisible) { nickname.focus(); nickname.select(); } },
+    showLobby: (snapshot) => { if (!lobbyVisible) setLobbyMode(true); renderLobby(snapshot); },
+    hideLobby: () => {
+      if (!lobbyVisible) return;
+      setLobbyMode(false);
+      warmupEndsAt = 0;
+      window.clearInterval(countdownTimer);
+      countdownTimer = 0;
+    },
   };
 }
-
-
-

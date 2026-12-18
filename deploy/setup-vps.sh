@@ -125,7 +125,8 @@ main() {
     -d "$domain" -d "$api_domain"
 
   echo "==> First build and start"
-  sudo -u "$app_user" -H bash "${app_dir}/deploy/deploy.sh" --no-pull
+  # Always pull: the checkout may be left over from an earlier, interrupted run.
+  sudo -u "$app_user" -H bash "${app_dir}/deploy/deploy.sh"
 
   echo
   echo "Done. Game: https://${domain}  Server health: https://${api_domain}/health"

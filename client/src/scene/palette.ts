@@ -7,16 +7,16 @@ import { PowerUpId, TeamId, WeaponId } from "shared";
  * Keep both in sync.
  */
 export const COLORS = {
-  space: 0x050810,
+  space: 0x0a0e14, // --color-void
   spaceDeep: 0x02040a,
   star: 0xd8ecff,
   nebulaBlue: 0x1b3a63,
   nebulaViolet: 0x39205c,
-  floor: 0x2b3444,
-  floorInner: 0x343f52,
-  floorPanel: 0x232c39,
-  floorLine: 0x64748b,
-  tactical: 0xd7b96b,
+  floor: 0x1e2632, // between --color-raised and --color-edge
+  floorInner: 0x252f3d,
+  floorPanel: 0x19212c, // --color-raised
+  floorLine: 0x8b98a8, // --color-dim (drawn at low alpha)
+  tactical: 0xffb020, // --color-hazard (drawn at low alpha)
   containment: 0x3fe0f0, // --color-signal
   containmentWarm: 0xffb020, // --color-hazard
   local: 0x3fe0f0, // --color-signal

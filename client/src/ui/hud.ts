@@ -16,7 +16,9 @@
   type PlayerState,
 } from "shared";
 import { clamp, clear, el, formatClock } from "./dom";
-import { modeName, phaseName, pilots, powerUpName, slotName, weaponName, weaponShort } from "./i18n";
+import { HOTKEYS, isTypingTarget } from "./hotkeys";
+import { phaseName, pilots, powerUpName, slotName, weaponName, weaponShort } from "./i18n";
+import { keyCap } from "./icons";
 import type { SessionSnapshot } from "./session";
 import { cameraView } from "../scene/viewport";
 
@@ -26,12 +28,20 @@ export interface HudView {
   setVisible(visible: boolean): void;
 }
 
+export interface HudOptions {
+  /** Leave the match in progress (after the player confirms). */
+  onLeave: () => void;
+}
+
 const PANEL = "hud-panel";
 const SEGMENTS = 10;
 const LOW_HEALTH = 0.3;
 const STREAK_BANNER_MIN = 3;
 const STREAK_BANNER_MS = 2600;
-const SENSOR_RANGE = 1200;
+const SENSOR_RANGE = 1800;
+/** Kill-feed rows fade in/out over this long (matches .kill-feed-row in hud.css). */
+const FEED_FADE_MS = 400;
+const HIDDEN_HINT_MS = 2200;
 /** Distance from the screen edge where sensor arrows sit (px). */
 const SENSOR_EDGE_INSET = 56;
 /** A rival this far inside the screen edge is visible; no arrow needed (px). */
@@ -47,14 +57,17 @@ interface FeedItem {
   key: string;
   born: number;
   node: HTMLElement;
+  leaving: boolean;
 }
 
 function feedKey(entry: KillFeedEntryState): string {
   return `${entry.id}|${entry.killerId}|${entry.victimId}|${entry.weapon}|${entry.tick}|${entry.isAssist}`;
 }
 
-export function createHudView(): HudView {
+export function createHudView(options: HudOptions): HudView {
   const root = el("div", "absolute inset-0 z-10 hidden");
+  // Everything the H hotkey hides; screen feedback (vignette, hit flash) stays.
+  const layer = el("div", "hud-layer absolute inset-0");
 
   // Screen-edge feedback: red vignette at low armour, brief flash on damage.
   const vignette = el("div", "hud-vignette pointer-events-none absolute inset-0 opacity-0");
@@ -62,13 +75,9 @@ export function createHudView(): HudView {
 
   // ── Broadcast scoreboard (top centre) ────────────────────────────────────
   const scoreboard = el("div", "absolute left-1/2 top-5 flex -translate-x-1/2 flex-col items-center gap-1.5");
-  const bug = el("div", `${PANEL} flex items-stretch`);
-  const modeEl = el("div", "text-label flex items-center px-4", "");
   const clock = el("div", "hud-clock numeric flex items-center bg-hazard px-5 text-[2rem] font-bold leading-[2.75rem] text-void", "00:00");
-  const limitEl = el("div", "text-label flex items-center gap-1.5 px-4", "");
-  bug.append(modeEl, clock, limitEl);
   const subline = el("div", "font-display hidden bg-void/85 px-3 py-0.5 text-sm font-bold uppercase tracking-[0.16em]", "");
-  scoreboard.append(bug, subline);
+  scoreboard.append(clock, subline);
 
   // ── Kill feed (top left) ─────────────────────────────────────────────────
   const feed = el("div", "pointer-events-none absolute left-6 top-6 flex w-[22.5rem] max-w-[calc(100vw-3rem)] flex-col gap-1.5");
@@ -100,7 +109,8 @@ export function createHudView(): HudView {
   downNotice.append(downTitle, downText);
 
   // ── Armour panel (bottom left) ───────────────────────────────────────────
-  const vitals = el("section", `${PANEL} absolute bottom-6 left-6 flex w-[23.75rem] max-w-[calc(100vw-3rem)] flex-col gap-2.5 px-4 py-3.5`);
+  // No card behind the armour readout: it must not hide the arena corner.
+  const vitals = el("section", "hud-floating absolute bottom-6 left-6 flex w-[23.75rem] max-w-[calc(100vw-3rem)] flex-col gap-2.5");
   vitals.setAttribute("aria-label", "Blindaje");
   const vitalsHead = el("div", "flex items-baseline justify-between");
   const armourLabel = el("span", "text-label", "Blindaje");
@@ -112,7 +122,7 @@ export function createHudView(): HudView {
   const segments = el("div", "grid grid-cols-10 gap-[3px]");
   const segmentEls: HTMLElement[] = [];
   for (let i = 0; i < SEGMENTS; i += 1) {
-    const seg = el("span", "h-3 bg-line");
+    const seg = el("span", "h-3 bg-line/80");
     segmentEls.push(seg);
     segments.append(seg);
   }
@@ -135,7 +145,30 @@ export function createHudView(): HudView {
   // ── Off-screen rival sensor ──────────────────────────────────────────────
   const sensor = el("div", "pointer-events-none absolute inset-0");
 
-  root.append(vignette, hitFlash, sensor, scoreboard, feed, leaderboard, banner, downNotice, vitals, loadout);
+  // ── "HUD hidden" hint and leave-match confirmation ───────────────────────
+  const hiddenHint = el("div", "hud-hint pointer-events-none absolute bottom-6 left-1/2 flex -translate-x-1/2 items-center gap-2 bg-void/85 px-3 py-1.5 text-sm font-semibold text-ink-soft opacity-0");
+  hiddenHint.append(document.createTextNode("HUD oculto ·"), keyCap(HOTKEYS.toggleHud.label), document.createTextNode("para mostrarlo"));
+
+  const leaveDialog = el("div", "ui-interactive absolute inset-0 z-20 hidden place-items-center bg-void/60");
+  const leaveCard = el("div", "w-[24rem] max-w-[calc(100vw-3rem)] border border-edge bg-panel p-6 shadow-2xl");
+  leaveCard.setAttribute("role", "alertdialog");
+  leaveCard.setAttribute("aria-modal", "true");
+  leaveCard.setAttribute("aria-label", "Abandonar la partida");
+  const leaveTitle = el("h2", "text-display m-0 text-2xl", "¿Abandonar la partida?");
+  const leaveText = el("p", "m-0 mt-2 text-sm leading-relaxed text-muted", "Saldrás al hangar y la partida seguirá sin ti.");
+  const leaveActions = el("div", "mt-5 flex justify-end gap-2");
+  const stayBtn = el("button", "h-11 border border-edge px-4 font-display text-[0.95rem] font-bold uppercase tracking-[0.12em] text-ink-soft transition hover:border-edge-strong hover:text-ink", "Seguir jugando") as HTMLButtonElement;
+  stayBtn.type = "button";
+  const leaveBtn = el("button", "h-11 bg-damage px-4 font-display text-[0.95rem] font-bold uppercase tracking-[0.12em] text-void transition hover:opacity-90", "Abandonar") as HTMLButtonElement;
+  leaveBtn.type = "button";
+  leaveActions.append(stayBtn, leaveBtn);
+  leaveCard.append(leaveTitle, leaveText, leaveActions);
+  leaveDialog.append(leaveCard);
+  // Clicks on the dialog must never reach the arena canvas (no stray shots).
+  leaveDialog.addEventListener("pointerdown", (e) => e.stopPropagation());
+
+  layer.append(sensor, scoreboard, feed, leaderboard, banner, downNotice, vitals, loadout);
+  root.append(vignette, hitFlash, layer, hiddenHint, leaveDialog);
 
   // ── Render state (signatures avoid rebuilding DOM 20×/s) ─────────────────
   let boardSig = "";
@@ -144,6 +177,45 @@ export function createHudView(): HudView {
   let gunGameSig = "";
   let lastHealth = -1;
   let bannerTimer = 0;
+  let hudHidden = false;
+  let hintTimer = 0;
+
+  function setHudHidden(hidden: boolean): void {
+    hudHidden = hidden;
+    layer.classList.toggle("is-hidden", hidden);
+    document.body.classList.toggle("orbit-hud-hidden", hidden);
+    window.clearTimeout(hintTimer);
+    hiddenHint.classList.toggle("is-shown", hidden);
+    if (hidden) hintTimer = window.setTimeout(() => hiddenHint.classList.remove("is-shown"), HIDDEN_HINT_MS);
+  }
+
+  function setLeaveOpen(open: boolean): void {
+    leaveDialog.classList.toggle("hidden", !open);
+    leaveDialog.classList.toggle("grid", open);
+    if (open) stayBtn.focus();
+  }
+  const leaveOpen = () => !leaveDialog.classList.contains("hidden");
+
+  stayBtn.addEventListener("click", () => setLeaveOpen(false));
+  leaveBtn.addEventListener("click", () => {
+    setLeaveOpen(false);
+    options.onLeave();
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (root.classList.contains("hidden") || e.repeat) return;
+    if (isTypingTarget(e.target) && !leaveOpen()) return;
+    if (e.code === HOTKEYS.leaveMatch.code) {
+      e.preventDefault();
+      setLeaveOpen(!leaveOpen());
+    } else if (leaveOpen() && e.code === "Enter" && document.activeElement !== stayBtn) {
+      e.preventDefault();
+      leaveBtn.click();
+    } else if (e.code === HOTKEYS.toggleHud.code && !leaveOpen()) {
+      e.preventDefault();
+      setHudHidden(!hudHidden);
+    }
+  });
   const streaks = new Map<string, number>();
   const feedItems: FeedItem[] = [];
   const feedSeen = new Set<string>();
@@ -155,13 +227,7 @@ export function createHudView(): HudView {
     clock.classList.toggle("bg-hazard", !critical);
     clock.classList.toggle("bg-damage", critical);
     clock.classList.toggle("hud-timer-critical", critical);
-    modeEl.textContent = modeName(state.mode);
     const rules = MODE_RULES[state.mode as GameMode];
-    clear(limitEl);
-    limitEl.append(
-      document.createTextNode(state.mode === GameMode.GunGame ? "Armas" : "Límite"),
-      el("span", "numeric text-ink", String(state.mode === GameMode.GunGame ? GUN_GAME_SEQUENCE.length : rules?.killLimit ?? 0)),
-    );
 
     const minPlayers = rules?.minPlayers ?? 2;
     let text = "";
@@ -365,7 +431,7 @@ export function createHudView(): HudView {
       const isLocalKiller = entry.killerId === sessionId;
       const isLocalVictim = entry.victimId === sessionId;
       const edge = isLocalKiller ? "border-l-signal" : isLocalVictim ? "border-l-damage" : entry.killerId ? "border-l-rival" : "border-l-edge";
-      const node = el("div", `kill-feed-item flex h-9 items-center gap-2.5 border-l-[3px] ${edge} bg-void/85 px-3 text-base font-semibold`);
+      const node = el("div", `kill-feed-row flex h-9 items-center gap-2.5 border-l-[3px] ${edge} bg-void/85 px-3 text-base font-semibold`);
       const killer = entry.killerId ? formatPlayerName({ name: entry.killerName, isBot: state.players.get(entry.killerId)?.isBot }) : "La arena";
       const victim = formatPlayerName({ name: entry.victimName, isBot: state.players.get(entry.victimId)?.isBot });
       node.append(
@@ -373,20 +439,30 @@ export function createHudView(): HudView {
         el("span", "font-display shrink-0 border border-edge px-1.5 text-[0.8rem] font-bold uppercase tracking-[0.12em] text-dim", entry.isAssist ? "Asist." : weaponShort(entry.weapon)),
         el("span", `truncate ${isLocalVictim ? "text-damage" : "text-ink"}`, victim),
       );
-      feedItems.push({ key, born: now, node });
+      feedItems.push({ key, born: now, node, leaving: false });
       feed.append(node);
+      // Next frame: let the row start transparent so the fade-in runs.
+      requestAnimationFrame(() => node.classList.add("is-in"));
     });
     pruneFeed(now);
   }
 
+  /** Expired (or overflowing) rows fade out, then leave the DOM. */
   function pruneFeed(now: number): void {
     const ttl = MATCH_CONFIG.killFeedLifetimeSeconds * 1000;
-    while (feedItems.length > MATCH_CONFIG.maxKillFeedEntries || (feedItems[0] && now - feedItems[0].born > ttl)) {
-      feedItems.shift()!.node.remove();
-    }
+    let live = feedItems.filter((item) => !item.leaving).length;
     for (const item of feedItems) {
-      const age = now - item.born;
-      item.node.style.opacity = age > ttl - 500 ? String(clamp((ttl - age) / 500, 0, 1)) : "1";
+      if (item.leaving) continue;
+      if (live > MATCH_CONFIG.maxKillFeedEntries || now - item.born > ttl - FEED_FADE_MS) {
+        item.leaving = true;
+        live -= 1;
+        item.node.classList.add("is-out");
+        window.setTimeout(() => {
+          item.node.remove();
+          const index = feedItems.indexOf(item);
+          if (index >= 0) feedItems.splice(index, 1);
+        }, FEED_FADE_MS);
+      }
     }
   }
 
@@ -474,6 +550,8 @@ export function createHudView(): HudView {
       if (!visible) {
         lastHealth = -1;
         vignette.style.opacity = "0";
+        setLeaveOpen(false);
+        if (hudHidden) setHudHidden(false);
       }
     },
   };

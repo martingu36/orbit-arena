@@ -17,7 +17,11 @@ if (!mount) {
 const root = el("div", "");
 root.id = "orbit-ui";
 
-const hud = createHudView();
+const hud = createHudView({
+  onLeave: () => {
+    void session.leave();
+  },
+});
 const entry = createEntryView((options) => {
   void session.join(options);
 });

@@ -23,6 +23,8 @@ export interface JoinOptions {
   mode: GameMode;
   intent: JoinIntent;
   roomCode?: string;
+  /** Bots fill the lobby while waiting for humans. */
+  fillBots: boolean;
 }
 
 type SessionListener = (snapshot: SessionSnapshot) => void;
@@ -110,6 +112,7 @@ class GameSession {
           chassis: options.chassis,
           mode: options.mode,
           roomCode: this.requestedRoomCode,
+          fillBots: options.fillBots,
         });
         this.requestedRoomCode = client.roomId;
       } else {
@@ -117,6 +120,7 @@ class GameSession {
           name: options.name,
           chassis: options.chassis,
           mode: options.mode,
+          fillBots: options.fillBots,
         });
       }
 

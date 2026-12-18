@@ -60,7 +60,8 @@ gameServer.define(ARENA_ROOM_NAME, ArenaRoom).enableRealtimeListing();
 for (const mode of ALL_GAME_MODES) {
   gameServer
     .define(QUICK_MATCH_ROOM_NAMES[mode], QuickMatchRoom)
-    .filterBy(["mode"])
+    // Players who switched bots off never land in a bot-filled lobby (and vice versa).
+    .filterBy(["mode", "fillBots"])
     .enableRealtimeListing();
 }
 

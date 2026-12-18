@@ -7,9 +7,11 @@ import { ARENA } from "./arena.js";
  * player sees is exactly what blocks movement and shots.
  *
  * Geometry (8 spawn pads every 45° on the spawn ring, starting at the top):
- * - 6 pillars on a mid ring give cover between the spawn ring and the centre.
- * - 4 inner crates guard the central fight; 4 outer crates sit between pads.
- * - 4 plasma barrels on a mid-outer ring, offset from crates and pillars.
+ * - 6 pillars on an inner ring and 8 on an outer ring (between the pads) give
+ *   cover all the way from the spawn ring to the centre.
+ * - 4 inner crates guard the central fight, 6 sit on a mid ring and 8 on an
+ *   outer ring between the pads, so respawning pilots find loot nearby.
+ * - 4 plasma barrels near the centre and 4 more out between the pads.
  * `layout.test.ts` checks nothing overlaps and everything is inside the wall.
  */
 
@@ -35,12 +37,19 @@ export interface LayoutRing {
 }
 
 export const ARENA_LAYOUT = {
-  pillarRings: [{ radius: 360, count: 6, angleOffset: Math.PI / 6 }] as readonly LayoutRing[],
-  crateRings: [
-    { radius: 210, count: 4, angleOffset: 0 },
-    { radius: 500, count: 4, angleOffset: Math.PI / 8 },
+  pillarRings: [
+    { radius: 520, count: 6, angleOffset: Math.PI / 6 },
+    { radius: 860, count: 8, angleOffset: Math.PI / 8 },
   ] as readonly LayoutRing[],
-  barrelRings: [{ radius: 430, count: 4, angleOffset: Math.PI / 4 }] as readonly LayoutRing[],
+  crateRings: [
+    { radius: 300, count: 4, angleOffset: 0 },
+    { radius: 700, count: 6, angleOffset: 0 },
+    { radius: 1200, count: 8, angleOffset: Math.PI / 8 },
+  ] as readonly LayoutRing[],
+  barrelRings: [
+    { radius: 430, count: 4, angleOffset: Math.PI / 4 },
+    { radius: 1010, count: 4, angleOffset: Math.PI / 4 + Math.PI / 16 },
+  ] as readonly LayoutRing[],
   /** Spawn pads start at the top of the arena and go clockwise. */
   spawnAngleOffset: -Math.PI / 2,
 } as const;

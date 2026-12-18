@@ -1348,11 +1348,12 @@ function readQaTimeOverride(raw: unknown): number | null {
 }
 
 /**
- * Quick matches fill with bots unless the server runs with ORBIT_BOT_FILL=0.
- * With QA hooks on, a `fillBots` create option overrides either way.
+ * The room creator decides with the `fillBots` create option (the hangar's
+ * "Bots" switch). Without it, quick matches fill with bots unless the server
+ * runs with ORBIT_BOT_FILL=0, and private rooms never do.
  */
 function readBotFill(raw: unknown, isPrivate: boolean): boolean {
-  if (process.env.ORBIT_QA_TEST_HOOKS === "1" && typeof raw === "object" && raw !== null) {
+  if (typeof raw === "object" && raw !== null) {
     const value = (raw as Record<string, unknown>)["fillBots"];
     if (typeof value === "boolean") return value;
   }

@@ -34,6 +34,8 @@ export interface GameClientOptions {
   roomCode?: string;
   /** Create a new private room for mode. */
   createPrivate?: boolean;
+  /** Whether bots fill the room the player creates (or quick-matches into). */
+  fillBots?: boolean;
 }
 
 type StateListener = (state: GameState) => void;
@@ -140,6 +142,7 @@ export class GameClient {
       name: options.name ?? DEFAULT_PLAYER_NAME,
       chassis: options.chassis ?? DEFAULT_CHASSIS_ID,
       mode,
+      ...(typeof options.fillBots === "boolean" ? { fillBots: options.fillBots } : {}),
     };
     const roomCode = parseRoomCode(options.roomCode);
 

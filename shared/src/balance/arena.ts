@@ -6,10 +6,10 @@ import { DestructibleKind, PickupKind, PowerUpId, WeaponId } from "../enums.js";
  * own copy. Tune here without touching gameplay code.
  */
 export const ARENA = {
-  radius: 900,
+  radius: 1400,
   wallThickness: 48,
   wallRestitution: 0.7,
-  spawnRadius: 620,
+  spawnRadius: 1060,
   minSpawnSeparation: 160,
   floorInset: 24,
   backgroundParallaxFactor: 0.15,
@@ -54,9 +54,9 @@ export const DESTRUCTIBLE_STATS: Readonly<Record<DestructibleKind, DestructibleS
 };
 
 export const ARENA_CONTENT = {
-  supplyCrates: 8,
-  plasmaBarrels: 4,
-  indestructiblePillars: 6,
+  supplyCrates: 18,
+  plasmaBarrels: 8,
+  indestructiblePillars: 14,
   pillarRadius: 42,
   pillarMaxHealth: 9999,
   pickupRadius: 28,

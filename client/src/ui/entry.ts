@@ -18,7 +18,9 @@ import {
 import { audioEngine } from "../audio/index";
 import { chassisSvg } from "./chassis-art";
 import { clear, copyText, el } from "./dom";
+import { HOTKEYS } from "./hotkeys";
 import { CHASSIS_ROLE, CHASSIS_TRAIT, MODE_NAME, modeName, modeSummary, pilots, socketSummary, teamName } from "./i18n";
+import { iconHolder, keyCap, logoSvg, mouseSvg, soundSvg, wasdCluster } from "./icons";
 import { session, type JoinOptions, type SessionSnapshot } from "./session";
 
 export interface EntryView {
@@ -33,6 +35,7 @@ export interface EntryView {
 const STORAGE_KEY = "orbit-arena.nickname";
 const CHASSIS_KEY = "orbit-arena.chassis";
 const MODE_KEY = "orbit-arena.mode";
+const BOTS_KEY = "orbit-arena.bots";
 
 function readStored(key: string): string {
   try { return window.localStorage.getItem(key) ?? ""; } catch { return ""; }
@@ -88,8 +91,15 @@ function arenaBackdrop(): HTMLElement {
   return wrap;
 }
 
+/** One "Cómo se juega" row: the input drawn as icons, then what it does. */
+function controlKeys(...parts: Array<HTMLElement | string>): HTMLElement {
+  const keys = el("span", "flex items-center gap-1.5 text-dim");
+  for (const part of parts) keys.append(typeof part === "string" ? el("span", "text-xs font-bold", part) : part);
+  return keys;
+}
+
 function controlsPanel(onClose: () => void): HTMLElement {
-  const panel = el("div", "absolute right-6 top-20 z-20 hidden w-[22rem] max-w-[calc(100vw-3rem)] border border-edge bg-panel p-5 shadow-2xl");
+  const panel = el("div", "absolute right-6 top-20 z-20 hidden w-[24rem] max-w-[calc(100vw-3rem)] border border-edge bg-panel p-5 shadow-2xl");
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", "Cómo se juega");
   const head = el("div", "mb-3 flex items-center justify-between");
@@ -99,15 +109,25 @@ function controlsPanel(onClose: () => void): HTMLElement {
   close.setAttribute("aria-label", "Cerrar");
   close.addEventListener("click", onClose);
   head.append(close);
-  const list = el("dl", "m-0 grid grid-cols-[7.5rem_1fr] gap-x-3 gap-y-2 text-sm");
-  const rows: Array<[string, string]> = [
-    ["W A S D", "Mover el robot"],
-    ["Ratón", "Apuntar"],
-    ["Clic izquierdo", "Disparar"],
-    ["Espacio / clic dcho.", "Habilidad (impulso del Scout)"],
+  const list = el("dl", "m-0 grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2.5 text-sm");
+  const mouse = (button: "left" | "right" | "move", label: string) => {
+    const icon = iconHolder(mouseSvg(button), "inline-grid place-items-center text-ink-soft");
+    icon.setAttribute("role", "img");
+    icon.setAttribute("aria-label", label);
+    return icon;
+  };
+  const rows: Array<[HTMLElement, string]> = [
+    [controlKeys(wasdCluster()), "Mover el robot"],
+    [controlKeys(mouse("move", "Mover el ratón")), "Apuntar"],
+    [controlKeys(mouse("left", "Clic izquierdo")), "Disparar"],
+    [controlKeys(keyCap("Espacio", true), "/", mouse("right", "Clic derecho")), "Habilidad (impulso del Scout)"],
+    [controlKeys(keyCap(HOTKEYS.toggleHud.label)), "Ocultar / mostrar el HUD"],
+    [controlKeys(keyCap(HOTKEYS.leaveMatch.label, true)), "Salir de la partida"],
   ];
-  for (const [key, what] of rows) {
-    list.append(el("dt", "numeric text-xs font-bold text-signal", key), el("dd", "m-0 text-ink-soft", what));
+  for (const [keys, what] of rows) {
+    const dt = el("dt", "flex min-h-8 items-center");
+    dt.append(keys);
+    list.append(dt, el("dd", "m-0 text-ink-soft", what));
   }
   panel.append(
     head,
@@ -125,8 +145,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   // ── Top bar ──────────────────────────────────────────────────────────────
   const topBar = el("header", "relative z-10 flex min-h-[4.5rem] flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line bg-void/85 px-6 py-3 lg:px-10");
   const brand = el("div", "flex items-center gap-4");
-  const mark = el("div", "hazard-stripes chamfer-sm h-8 w-8 shrink-0");
-  mark.setAttribute("aria-hidden", "true");
+  const mark = iconHolder(logoSvg(40), "grid h-10 w-10 shrink-0 place-items-center");
   const title = el("h1", "text-display m-0 whitespace-nowrap text-[1.75rem] leading-none");
   title.append(document.createTextNode("Orbit "), el("span", "text-signal", "Arena"));
   brand.append(mark, title, el("span", "text-label hidden border-l border-edge pl-4 sm:inline", "Liga orbital"));
@@ -134,7 +153,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   const helpBtn = el("button", BTN_GHOST, "Cómo se juega") as HTMLButtonElement;
   helpBtn.type = "button";
   helpBtn.setAttribute("aria-expanded", "false");
-  const soundBtn = el("button", BTN_GHOST) as HTMLButtonElement;
+  const soundBtn = el("button", `${BTN_GHOST} grid w-11 place-items-center px-0`) as HTMLButtonElement;
   soundBtn.type = "button";
   tools.append(helpBtn, soundBtn);
   topBar.append(brand, tools);
@@ -148,7 +167,11 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
 
   function syncSound(): void {
     const muted = audioEngine.isMuted;
-    soundBtn.textContent = muted ? "Sonido: no" : "Sonido: sí";
+    soundBtn.innerHTML = soundSvg(muted);
+    soundBtn.classList.toggle("text-dim", muted);
+    const label = muted ? "Activar el sonido" : "Silenciar el sonido";
+    soundBtn.title = label;
+    soundBtn.setAttribute("aria-label", label);
     soundBtn.setAttribute("aria-pressed", String(!muted));
   }
   soundBtn.addEventListener("click", () => { audioEngine.toggleMuted(); syncSound(); });
@@ -185,6 +208,18 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   modeList.setAttribute("aria-label", "Modo de juego");
   modeField.append(modeList);
 
+  // Bots fill the lobby while a lone pilot waits (quick match and created rooms).
+  const botsField = el("div", "flex flex-wrap items-center justify-between gap-3 border border-line px-4 py-2.5");
+  const botsText = el("div", "min-w-0");
+  botsText.append(
+    el("p", "text-label m-0", "Bots de relleno"),
+    el("p", "m-0 text-sm text-dim", "Entran si esperas solo en la sala."),
+  );
+  const botsSwitch = el("div", "flex shrink-0");
+  botsSwitch.setAttribute("role", "group");
+  botsSwitch.setAttribute("aria-label", "Bots de relleno");
+  botsField.append(botsText, botsSwitch);
+
   const quickBtn = el("button", "chamfer-lg flex h-[4.75rem] items-center justify-between bg-hazard px-7 text-void transition hover:bg-hazard-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-hazard disabled:cursor-wait disabled:opacity-70") as HTMLButtonElement;
   quickBtn.type = "button";
   const quickLabel = el("span", "text-display text-[2.1rem] leading-none", "Partida rápida");
@@ -210,7 +245,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   statusLine.setAttribute("role", "status");
   statusLine.setAttribute("aria-live", "polite");
 
-  setup.append(nickField, chassisField, modeField, quickBtn, privateRow, statusLine);
+  setup.append(nickField, chassisField, modeField, botsField, quickBtn, privateRow, statusLine);
 
   // ── Hangar: chassis showcase ─────────────────────────────────────────────
   const showcase = el("div", "relative flex min-h-[30rem] flex-col items-center justify-center gap-6 lg:min-h-[44rem]");
@@ -254,7 +289,10 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   // ── State ────────────────────────────────────────────────────────────────
   let selectedChassis = readStoredChassis();
   let selectedMode = readStoredMode();
+  let fillBots = readStored(BOTS_KEY) !== "0";
   let busy = false;
+  let rosterSig = "";
+  let rosterShown = new Set<string>();
   let lobbyVisible = false;
   let warmupEndsAt = 0;
   let countdownTimer = 0;
@@ -331,6 +369,23 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
     }
   }
 
+  function renderBots(): void {
+    clear(botsSwitch);
+    for (const [value, label] of [[true, "Sí"], [false, "No"]] as const) {
+      const on = fillBots === value;
+      const btn = el("button", `h-9 min-w-[3.5rem] border px-3 font-display text-[0.95rem] font-bold uppercase tracking-[0.12em] transition ${on ? "border-signal bg-signal-deep text-signal" : "border-edge text-dim hover:text-ink"} disabled:cursor-wait disabled:opacity-50`, label) as HTMLButtonElement;
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(on));
+      btn.disabled = busy;
+      btn.addEventListener("click", () => {
+        fillBots = value;
+        writeStored(BOTS_KEY, value ? "1" : "0");
+        renderBots();
+      });
+      botsSwitch.append(btn);
+    }
+  }
+
   function syncPrivateUi(): void {
     joinCodeBtn.disabled = busy || normalizeRoomCode(roomCodeInput.value).length === 0;
   }
@@ -345,6 +400,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
     syncPrivateUi();
     renderChassis();
     renderModes();
+    renderBots();
     if (next) {
       statusLine.textContent = "Abriendo canal con la arena…";
       statusLine.className = "m-0 min-h-5 text-sm font-semibold text-signal";
@@ -382,7 +438,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
       roomCodeInput.value = generateRoomCode();
     }
     setError(null);
-    onJoin({ name, chassis: selectedChassis, mode: selectedMode, intent, roomCode: normalizeRoomCode(roomCodeInput.value) });
+    onJoin({ name, chassis: selectedChassis, mode: selectedMode, intent, roomCode: normalizeRoomCode(roomCodeInput.value), fillBots });
   }
 
   quickBtn.addEventListener("click", () => submit("quick"));
@@ -406,9 +462,9 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
     if (left <= 0) { window.clearInterval(countdownTimer); countdownTimer = 0; }
   }
 
-  function pilotCard(p: PlayerState, isLocal: boolean, usesTeams: boolean): HTMLElement {
+  function pilotCard(p: PlayerState, isLocal: boolean, usesTeams: boolean, isNew: boolean): HTMLElement {
     const accent = usesTeams ? (p.team === 1 ? "border-t-ally" : p.team === 2 ? "border-t-rival" : "border-t-edge") : isLocal ? "border-t-signal" : "border-t-rival";
-    const cardEl = el("div", `kill-feed-item flex items-center gap-3 border border-edge border-t-4 ${accent} bg-panel/95 px-3 py-3`);
+    const cardEl = el("div", `${isNew ? "kill-feed-item " : ""}flex items-center gap-3 border border-edge border-t-4 ${accent} bg-panel/95 px-3 py-3`);
     const art = el("div", "h-14 w-14 shrink-0");
     art.innerHTML = chassisSvg(p.chassis as ChassisId, isLocal ? "#3fe0f0" : p.team === 1 ? "#3d9bff" : "#ff8a2a");
     const info = el("div", "min-w-0 flex-1");
@@ -457,12 +513,21 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
         : "Mínimo alcanzado: el servidor arrancará la partida.";
     }
 
-    clear(roster);
-    if (!state) return;
+    // State patches arrive 20×/s: rebuild the cards only when they would change,
+    // and play the entry animation only for pilots who just arrived.
     const players: PlayerState[] = [];
-    state.players.forEach((p) => players.push(p));
+    state?.players.forEach((p) => players.push(p));
     players.sort((a, b) => Number(b.id === snapshot.sessionId) - Number(a.id === snapshot.sessionId) || a.team - b.team || a.name.localeCompare(b.name));
-    for (const p of players) roster.append(pilotCard(p, p.id === snapshot.sessionId, rules.usesTeams));
+    const sig = `${snapshot.sessionId}|${rules.usesTeams}|${players.map((p) => `${p.id}:${p.name}:${p.chassis}:${p.team}:${p.isBot ? 1 : 0}:${p.connected ? 1 : 0}`).join(",")}`;
+    if (sig === rosterSig) return;
+    rosterSig = sig;
+    clear(roster);
+    const shown = new Set<string>();
+    for (const p of players) {
+      roster.append(pilotCard(p, p.id === snapshot.sessionId, rules.usesTeams, !rosterShown.has(p.id)));
+      shown.add(p.id);
+    }
+    rosterShown = shown;
   }
 
   function setLobbyMode(on: boolean): void {
@@ -479,6 +544,7 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
   syncPrivateUi();
   renderChassis();
   renderModes();
+  renderBots();
 
   return {
     element: root,
@@ -489,6 +555,8 @@ export function createEntryView(onJoin: (options: JoinOptions) => void): EntryVi
     hideLobby: () => {
       if (!lobbyVisible) return;
       setLobbyMode(false);
+      rosterSig = "";
+      rosterShown = new Set();
       warmupEndsAt = 0;
       window.clearInterval(countdownTimer);
       countdownTimer = 0;

@@ -191,7 +191,7 @@ Rules: sanitize untrusted payloads; clamp/normalize diagonal movement; wrap aim 
 | Item | Value |
 | :--- | :--- |
 | Private room | `ARENA_ROOM_NAME` = `arena`; join options `{ name, chassis, mode, code, private: true }`. |
-| Quick match | `QUICK_MATCH_ROOM_NAMES[mode]` = `MATCH_CONFIG.quickMatchRoomPrefix` + `ffa` / `tdm` / `gungame` (`quickMatchRoomName(mode)`), filtered by `mode`. |
+| Quick match | `QUICK_MATCH_ROOM_NAMES[mode]` = `MATCH_CONFIG.quickMatchRoomPrefix` + `ffa` / `tdm` / `gungame` (`quickMatchRoomName(mode)`), filtered by `mode` and `fillBots` (when the client sends it). |
 | Private codes | `ROOM_CODE`: alphabet without 0/O/1/I, generated length 6, accepted 4-10 `[A-Z0-9]`. The code **is** the Colyseus `roomId`. `generateRoomCode()`, `normalizeRoomCode()`, `parseRoomCode()`. Creating a room with a code already in use is rejected. |
 | HTTP | `POST /rooms/private/:mode` creates a private room and returns `{ roomId, mode }`. |
 | Mode parsing | `parseGameMode()` accepts the numeric enum or `ffa`/`tdm`/`gungame`/`gun_game`/`gun-game`. |
@@ -249,7 +249,7 @@ Server physics, client rendering and the bots all read positions from here; noth
 
 - `PlayerState.isBot` marks a server-controlled opponent. Bots use the same `PlayerInput` path as humans (one input per tick), so physics, cooldowns and heat apply unchanged.
 - Quick-match rooms only: a lone human waiting `BOT_CONFIG.fillDelaySeconds` (4s) gets bots up to `fillTargetPlayers` (4); a warm-up started by humans tops up the same way. A joining human always gets a seat (lowest-scoring bot leaves). Bots are removed when the last human leaves the lobby.
-- Disable with server env `ORBIT_BOT_FILL=0`; with QA hooks, the create option `fillBots: boolean` overrides per room.
+- The create/join option `fillBots: boolean` (hangar "Bots" switch) decides per room, private rooms included; quick matches are also filtered by it. Without the option: quick matches fill unless server env `ORBIT_BOT_FILL=0`, private rooms never fill.
 - Behaviour tuning (`BOT_CONFIG`, `BOT_PREFERRED_RANGE`): reaction delay, aim turn-rate, drifting aim error, lead accuracy, fire cone, per-weapon engagement band, strafing, wall/obstacle avoidance, projectile dodge, low-HP retreat to repairs, pickup/crate seeking, barrel baiting, laser heat hysteresis, Scout dash.
 - UI shows bots as `formatPlayerName(player)` → `BOT <name>`.
 

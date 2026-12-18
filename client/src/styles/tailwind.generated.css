@@ -332,6 +332,9 @@
   .mt-4 {
     margin-top: calc(var(--spacing) * 4);
   }
+  .mt-5 {
+    margin-top: calc(var(--spacing) * 5);
+  }
   .mt-6 {
     margin-top: calc(var(--spacing) * 6);
   }
@@ -359,6 +362,9 @@
   .hidden {
     display: none;
   }
+  .inline-grid {
+    display: inline-grid;
+  }
   .table {
     display: table;
   }
@@ -377,11 +383,14 @@
   .h-3 {
     height: calc(var(--spacing) * 3);
   }
-  .h-8 {
-    height: calc(var(--spacing) * 8);
+  .h-7 {
+    height: calc(var(--spacing) * 7);
   }
   .h-9 {
     height: calc(var(--spacing) * 9);
+  }
+  .h-10 {
+    height: calc(var(--spacing) * 10);
   }
   .h-11 {
     height: calc(var(--spacing) * 11);
@@ -422,6 +431,9 @@
   .min-h-5 {
     min-height: calc(var(--spacing) * 5);
   }
+  .min-h-8 {
+    min-height: calc(var(--spacing) * 8);
+  }
   .min-h-\[4\.5rem\] {
     min-height: 4.5rem;
   }
@@ -440,14 +452,17 @@
   .w-2\.5 {
     width: calc(var(--spacing) * 2.5);
   }
-  .w-8 {
-    width: calc(var(--spacing) * 8);
+  .w-7 {
+    width: calc(var(--spacing) * 7);
   }
   .w-9 {
     width: calc(var(--spacing) * 9);
   }
   .w-10 {
     width: calc(var(--spacing) * 10);
+  }
+  .w-11 {
+    width: calc(var(--spacing) * 11);
   }
   .w-14 {
     width: calc(var(--spacing) * 14);
@@ -473,11 +488,11 @@
   .w-\[22\.5rem\] {
     width: 22.5rem;
   }
-  .w-\[22rem\] {
-    width: 22rem;
-  }
   .w-\[23\.75rem\] {
     width: 23.75rem;
+  }
+  .w-\[24rem\] {
+    width: 24rem;
   }
   .w-full {
     width: 100%;
@@ -499,6 +514,12 @@
   }
   .min-w-0 {
     min-width: 0px;
+  }
+  .min-w-\[3\.5rem\] {
+    min-width: 3.5rem;
+  }
+  .min-w-\[3\.25rem\] {
+    min-width: 3.25rem;
   }
   .min-w-\[4rem\] {
     min-width: 4rem;
@@ -544,8 +565,8 @@
   .grid-cols-\[6rem_1fr_3\.25rem\] {
     grid-template-columns: 6rem 1fr 3.25rem;
   }
-  .grid-cols-\[7\.5rem_1fr\] {
-    grid-template-columns: 7.5rem 1fr;
+  .grid-cols-\[auto_1fr\] {
+    grid-template-columns: auto 1fr;
   }
   .grid-cols-\[minmax\(0\,1fr\)\] {
     grid-template-columns: minmax(0,1fr);
@@ -583,6 +604,12 @@
   .justify-center {
     justify-content: center;
   }
+  .justify-end {
+    justify-content: flex-end;
+  }
+  .gap-0\.5 {
+    gap: calc(var(--spacing) * 0.5);
+  }
   .gap-1 {
     gap: var(--spacing);
   }
@@ -616,9 +643,6 @@
   .gap-\[3px\] {
     gap: 3px;
   }
-  .gap-x-3 {
-    column-gap: calc(var(--spacing) * 3);
-  }
   .gap-x-4 {
     column-gap: calc(var(--spacing) * 4);
   }
@@ -627,6 +651,9 @@
   }
   .gap-y-2 {
     row-gap: calc(var(--spacing) * 2);
+  }
+  .gap-y-2\.5 {
+    row-gap: calc(var(--spacing) * 2.5);
   }
   .truncate {
     overflow: hidden;
@@ -654,6 +681,10 @@
   .border-b {
     border-bottom-style: var(--tw-border-style);
     border-bottom-width: 1px;
+  }
+  .border-b-\[3px\] {
+    border-bottom-style: var(--tw-border-style);
+    border-bottom-width: 3px;
   }
   .border-l {
     border-left-style: var(--tw-border-style);
@@ -726,6 +757,12 @@
   .bg-line {
     background-color: var(--color-line);
   }
+  .bg-line\/80 {
+    background-color: color-mix(in srgb, #1f2833 80%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-line) 80%, transparent);
+    }
+  }
   .bg-panel {
     background-color: var(--color-panel);
   }
@@ -777,6 +814,12 @@
       background-color: color-mix(in oklab, var(--color-void) 55%, transparent);
     }
   }
+  .bg-void\/60 {
+    background-color: color-mix(in srgb, #0a0e14 60%, transparent);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-void) 60%, transparent);
+    }
+  }
   .bg-void\/85 {
     background-color: color-mix(in srgb, #0a0e14 85%, transparent);
     @supports (color: color-mix(in lab, red, red)) {
@@ -809,6 +852,12 @@
   }
   .p-5 {
     padding: calc(var(--spacing) * 5);
+  }
+  .p-6 {
+    padding: calc(var(--spacing) * 6);
+  }
+  .px-0 {
+    padding-inline: 0px;
   }
   .px-1\.5 {
     padding-inline: calc(var(--spacing) * 1.5);
@@ -854,9 +903,6 @@
   }
   .py-3 {
     padding-block: calc(var(--spacing) * 3);
-  }
-  .py-3\.5 {
-    padding-block: calc(var(--spacing) * 3.5);
   }
   .py-4 {
     padding-block: calc(var(--spacing) * 4);
@@ -1120,12 +1166,6 @@
   .chamfer-lg {
     clip-path: polygon(16px 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%, 0 16px);
   }
-  .chamfer-sm {
-    clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
-  }
-  .hazard-stripes {
-    background: repeating-linear-gradient(135deg, var(--color-hazard) 0 6px, var(--color-void) 6px 12px);
-  }
   .placeholder\:text-dim::placeholder {
     color: var(--color-dim);
   }
@@ -1149,6 +1189,9 @@
     }
     .hover\:text-ink:hover {
       color: var(--color-ink);
+    }
+    .hover\:opacity-90:hover {
+      opacity: 90%;
     }
   }
   .focus\:border-signal:focus {

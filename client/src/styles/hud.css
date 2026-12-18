@@ -120,6 +120,55 @@ body::before {
   }
 }
 
+/* Kill feed rows: short fade + slide in, fade out before they expire. */
+.kill-feed-row {
+  opacity: 0;
+  transform: translateX(-10px);
+  transition:
+    opacity 0.22s ease-out,
+    transform 0.22s ease-out;
+}
+
+.kill-feed-row.is-in {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.kill-feed-row.is-out {
+  opacity: 0;
+  transform: translateX(-6px);
+  transition-duration: 0.4s;
+}
+
+/* H hotkey: the whole HUD layer fades away (and the in-match sound button). */
+.hud-layer {
+  transition:
+    opacity 0.2s ease,
+    visibility 0.2s;
+}
+
+.hud-layer.is-hidden,
+body.orbit-hud-hidden .orbit-audio-toggle {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.hud-hint {
+  transition: opacity 0.3s ease;
+}
+
+.hud-hint.is-shown {
+  opacity: 1;
+}
+
+/* HUD readouts drawn straight over the arena (no card): keep them legible. */
+.hud-floating {
+  text-shadow:
+    0 1px 2px rgba(5, 8, 16, 0.95),
+    0 0 8px rgba(5, 8, 16, 0.7);
+}
+
 /* HUD screen feedback: low-armour vignette and hit flash. */
 .hud-vignette {
   background: radial-gradient(ellipse at center, transparent 55%, rgba(255, 77, 94, 0.28) 100%);

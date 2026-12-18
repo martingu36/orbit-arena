@@ -30,12 +30,22 @@ import { PickupView } from "./PickupView";
 import { ProjectileView } from "./ProjectileView";
 import { SpaceBackground } from "./SpaceBackground";
 import { COLORS, weaponColor } from "./palette";
+import { soundSvg } from "../ui/icons";
 
 const CAMERA_LERP = 7;
 const CAMERA_CURSOR_OFFSET = 0.22;
 const CAMERA_MAX_OFFSET = 180;
 /** Remote projectiles are kept on screen until the render timeline reaches their last snapshot, at most this long. */
 const MAX_PROJECTILE_RETIRE_MS = 300;
+/**
+ * Own shots spawn on the server at the robot's authoritative position, which
+ * trails the predicted robot on screen by about one round trip. A new own shot
+ * is drawn shifted by that gap (so it leaves the muzzle you see) and the shift
+ * bleeds away over this long, while the shot is still near the robot.
+ */
+const OWN_SHOT_OFFSET_BLEND_MS = 220;
+/** Gaps bigger than this are teleports (respawn): no shift. */
+const OWN_SHOT_MAX_OFFSET = 160;
 const TAU = Math.PI * 2;
 
 export interface GameSceneOptions {
@@ -64,6 +74,8 @@ export class GameScene {
   private readonly projectileViews = new Map<string, ProjectileView>();
   private readonly projectileBuffers = new Map<string, SnapshotBuffer>();
   private readonly projectileMeta = new Map<string, { weapon: number; kind: number; radius: number; ownerId: string; lastServerMs: number }>();
+  /** Visual spawn correction for own shots (see OWN_SHOT_OFFSET_BLEND_MS). */
+  private readonly ownShotOffsets = new Map<string, { dx: number; dy: number; bornMs: number }>();
   /** Remote projectiles that left the state but are still catching up on the delayed timeline. */
   private readonly retiringProjectiles = new Map<string, number>();
   private readonly clock = new ServerClock();
@@ -234,13 +246,14 @@ export class GameScene {
     btn.style.right = "24px";
     // Below #ui-root (z 10): menus and results cover it; the in-match HUD lets clicks through.
     btn.style.zIndex = "5";
-    btn.style.height = "36px";
-    btn.style.padding = "0 12px";
+    btn.style.height = "40px";
+    btn.style.width = "40px";
+    btn.style.padding = "0";
+    btn.style.display = "grid";
+    btn.style.placeItems = "center";
     btn.style.border = "1px solid #2a3644";
     btn.style.background = "rgba(10, 14, 20, 0.88)";
     btn.style.color = "#c3cdd8";
-    btn.style.font = "700 13px 'Barlow Condensed', 'Arial Narrow', sans-serif";
-    btn.style.letterSpacing = "0.14em";
     btn.style.cursor = "pointer";
     btn.style.pointerEvents = "auto";
     btn.addEventListener("pointerdown", (e) => {
@@ -259,11 +272,12 @@ export class GameScene {
   private syncAudioButton(): void {
     if (!this.audioButton) return;
     const muted = this.audio.isMuted;
-    this.audioButton.textContent = "SONIDO";
-    this.audioButton.title = muted ? "Activar el sonido" : "Silenciar el sonido";
-    this.audioButton.style.opacity = muted ? "0.55" : "1";
-    this.audioButton.style.textDecoration = muted ? "line-through" : "none";
-    this.audioButton.setAttribute("aria-pressed", muted ? "true" : "false");
+    const label = muted ? "Activar el sonido" : "Silenciar el sonido";
+    this.audioButton.innerHTML = soundSvg(muted, 20);
+    this.audioButton.title = label;
+    this.audioButton.setAttribute("aria-label", label);
+    this.audioButton.style.color = muted ? "#8b98a8" : "#c3cdd8";
+    this.audioButton.setAttribute("aria-pressed", muted ? "false" : "true");
   }
 
   private removeAudioButton(): void {
@@ -373,6 +387,7 @@ export class GameScene {
         view = new ProjectileView();
         this.projectileViews.set(id, view);
         this.projectilesLayer.addChild(view.container);
+        if (projectile.ownerId === this.client.sessionId) this.captureOwnShotOffset(id, state);
       }
       view.sync(projectile);
       this.projectileMeta.set(id, {
@@ -559,6 +574,7 @@ export class GameScene {
         continue;
       }
 
+      if (owned) this.applyOwnShotOffset(id, sample, now);
       view.apply(sample.x, sample.y, sample.vx, sample.vy);
       if (Math.random() < 0.45) {
         const color = this.projectileColorFor(id);
@@ -678,6 +694,31 @@ export class GameScene {
     );
   }
 
+  /** Gap between the robot drawn on screen and its authoritative position. */
+  private captureOwnShotOffset(id: string, state: GameState): void {
+    const view = this.playerViews.get(this.client.sessionId);
+    const player = state.players.get(this.client.sessionId);
+    if (!view || !player || !this.predictor.active) return;
+    const dx = view.worldX - player.x;
+    const dy = view.worldY - player.y;
+    if (Math.hypot(dx, dy) > OWN_SHOT_MAX_OFFSET) return;
+    this.ownShotOffsets.set(id, { dx, dy, bornMs: performance.now() });
+  }
+
+  private applyOwnShotOffset(id: string, sample: { x: number; y: number }, now: number): void {
+    const offset = this.ownShotOffsets.get(id);
+    if (!offset) return;
+    const t = (now - offset.bornMs) / OWN_SHOT_OFFSET_BLEND_MS;
+    if (t >= 1) {
+      this.ownShotOffsets.delete(id);
+      return;
+    }
+    // Ease-out: hold the muzzle alignment at first, then glide onto the real path.
+    const weight = 1 - t * t;
+    sample.x += offset.dx * weight;
+    sample.y += offset.dy * weight;
+  }
+
   /** Instant muzzle flash + sound for a locally predicted shot. */
   private showLocalShot(aimAngle: number): void {
     const view = this.playerViews.get(this.client.sessionId);
@@ -705,6 +746,7 @@ export class GameScene {
     this.projectileViews.delete(id);
     this.projectileBuffers.delete(id);
     this.projectileMeta.delete(id);
+    this.ownShotOffsets.delete(id);
     this.retiringProjectiles.delete(id);
     this.impactCooldowns.delete(`projectile:${id}`);
   }

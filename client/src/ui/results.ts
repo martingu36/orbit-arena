@@ -1,14 +1,7 @@
-﻿import {
-  CHASSIS_STATS,
-  ChassisId,
-  GameMode,
-  MatchPhase,
-  MODE_RULES,
-  type GameState,
-  type PlayerState,
-  formatPlayerName,
-} from "shared";
-import { clear, el } from "./dom";
+﻿import { ChassisId, GameMode, MatchPhase, TeamId, formatPlayerName, type GameState, type PlayerState } from "shared";
+import { chassisSvg } from "./chassis-art";
+import { clear, el, formatClock } from "./dom";
+import { modeName, teamName } from "./i18n";
 import type { SessionSnapshot } from "./session";
 
 export interface ResultsView {
@@ -21,11 +14,14 @@ export interface ResultsCallbacks {
   onExit: () => void;
 }
 
-const RANK_STYLES: Record<number, string> = {
-  1: "border-gold-400/40 bg-gold-400/10 text-gold-200",
-  2: "border-slate-300/25 bg-slate-300/10 text-slate-200",
-  3: "border-orange-400/25 bg-orange-400/10 text-orange-200",
-};
+const HAZARD = "#ffb020";
+const SIGNAL = "#3fe0f0";
+const MUTED = "#a9b5c3";
+const ALLY = "#3d9bff";
+const RIVAL = "#ff8a2a";
+
+const LABEL = "font-display text-sm font-bold uppercase tracking-[0.16em]";
+const TABLE_COLS = "grid grid-cols-[2rem_minmax(0,1fr)_3.5rem_3.5rem_3.5rem_4.5rem] gap-2";
 
 function rankPlayers(state: GameState): PlayerState[] {
   const players: PlayerState[] = [];
@@ -33,97 +29,169 @@ function rankPlayers(state: GameState): PlayerState[] {
   return players.sort((a, b) => b.score - a.score || b.kills - a.kills || a.deaths - b.deaths || a.name.localeCompare(b.name));
 }
 
-function podiumSlot(player: PlayerState | undefined, rank: number): HTMLElement {
-  const wrap = el("div", `flex flex-col items-center justify-end ${rank === 1 ? "order-2" : rank === 2 ? "order-1" : "order-3"}`);
-  const avatar = el("div", `mb-2 grid h-12 w-12 place-items-center rounded-full border font-black ${rank === 1 ? "border-gold-400/50 bg-gold-400/15 text-gold-200 h-14 w-14" : rank === 2 ? "border-slate-300/30 bg-slate-300/10 text-slate-200" : "border-orange-400/30 bg-orange-400/10 text-orange-200"}`, player ? (player.name || "?").slice(0, 1).toUpperCase() : "—");
-  const name = el("p", "max-w-[8rem] truncate text-center text-xs font-bold text-white", player ? formatPlayerName(player) : "—");
-  const score = el("p", "mt-0.5 font-mono text-[0.65rem] font-semibold text-slate-400", player ? `${player.score} pts` : "");
-  const barH = rank === 1 ? "h-24" : rank === 2 ? "h-16" : "h-12";
-  const bar = el("div", `podium-bar mt-2 flex w-full max-w-[8rem] items-start justify-center rounded-t-xl border border-b-0 px-2 pt-2 ${barH} ${RANK_STYLES[rank] ?? "border-white/10 bg-white/5 text-slate-300"}`);
-  bar.append(el("span", "font-mono text-lg font-black", `#${rank}`));
-  wrap.append(avatar, name, score, bar);
+function teamColor(team: number): string {
+  return team === TeamId.Blue ? ALLY : team === TeamId.Red ? RIVAL : MUTED;
+}
+
+interface Award {
+  title: string;
+  who: string;
+  value: string;
+}
+
+/** Awards built only from stats the server tracks (kills, deaths, assists). */
+function buildAwards(players: PlayerState[]): Award[] {
+  if (players.length === 0) return [];
+  const honoured = new Set<string>();
+  // Highest score wins; on a tie, prefer a pilot without an award yet.
+  const best = (score: (p: PlayerState) => number): PlayerState => {
+    const top = players.reduce((acc, p) => Math.max(acc, score(p)), -Infinity);
+    const tied = players.filter((p) => score(p) === top);
+    const pick = tied.find((p) => !honoured.has(p.id)) ?? tied[0];
+    honoured.add(pick.id);
+    return pick;
+  };
+  const awards: Award[] = [];
+
+  const killer = best((p) => p.kills);
+  if (killer.kills > 0) awards.push({ title: "Más bajas", who: formatPlayerName(killer), value: `${killer.kills} ${killer.kills === 1 ? "baja" : "bajas"}` });
+
+  const helper = best((p) => p.assists);
+  if (helper.assists > 0) awards.push({ title: "Más asistencias", who: formatPlayerName(helper), value: `${helper.assists} ${helper.assists === 1 ? "asistencia" : "asistencias"}` });
+
+  const ratio = (p: PlayerState): number => p.kills / Math.max(1, p.deaths);
+  const sharp = best(ratio);
+  if (sharp.kills > 0) awards.push({ title: "Mejor ratio", who: formatPlayerName(sharp), value: `${ratio(sharp).toFixed(1)} bajas por derribo` });
+
+  const survivor = best((p) => -p.deaths);
+  awards.push({ title: "Superviviente", who: formatPlayerName(survivor), value: survivor.deaths === 0 ? "Sin derribos" : `${survivor.deaths} ${survivor.deaths === 1 ? "derribo" : "derribos"}` });
+
+  return awards.slice(0, 4);
+}
+
+function podiumSlot(player: PlayerState | undefined, place: number, localId: string, isTdm: boolean): HTMLElement {
+  const order = place === 1 ? "order-2" : place === 2 ? "order-1" : "order-3";
+  const wrap = el("div", `flex min-w-0 flex-col items-center gap-2 ${order}`);
+  if (!player) {
+    wrap.append(el("div", "w-full border-t-4 border-edge bg-panel/60 h-16"));
+    return wrap;
+  }
+  const local = player.id === localId;
+  const color = isTdm ? teamColor(player.team) : place === 1 ? HAZARD : local ? SIGNAL : MUTED;
+  const nameColor = place === 1 ? "text-hazard" : local ? "text-signal" : "text-ink";
+  const size = place === 1 ? "h-28 w-28 sm:h-40 sm:w-40" : place === 2 ? "h-24 w-24 sm:h-32 sm:w-32" : "h-20 w-20 sm:h-28 sm:w-28";
+  const robot = el("div", size);
+  robot.innerHTML = chassisSvg(player.chassis as ChassisId, color);
+  const name = el("p", `max-w-full truncate font-display text-xl font-extrabold tracking-[0.04em] sm:text-2xl ${nameColor}`, formatPlayerName(player));
+  const height = place === 1 ? "h-28 sm:h-36" : place === 2 ? "h-20 sm:h-28" : "h-16 sm:h-20";
+  const bar = el("div", `flex w-full flex-col items-center justify-center gap-1 bg-panel ${height}`);
+  bar.style.borderTop = `4px solid ${color}`;
+  const placeText = el("span", "numeric text-4xl font-bold leading-none sm:text-5xl", String(place));
+  placeText.style.color = color;
+  bar.append(placeText, el("span", "numeric text-sm text-muted sm:text-base", `${player.score} pts`));
+  wrap.append(robot, name, bar);
   return wrap;
 }
 
-function scoreRow(player: PlayerState, rank: number, local: boolean): HTMLElement {
-  const row = el("div", `grid grid-cols-[2rem_1fr_3.2rem_3.2rem_3.2rem_4rem] items-center gap-2 rounded-xl border px-3 py-2 text-sm ${local ? "border-ion-400/30 bg-ion-400/[0.07]" : "border-white/5 bg-white/[0.03]"}`);
+function awardCard(award: Award): HTMLElement {
+  const card = el("div", "flex min-w-0 flex-col gap-1 border border-edge bg-panel px-4 py-3");
+  card.append(
+    el("p", `${LABEL} text-hazard`, award.title),
+    el("p", "truncate text-lg font-bold text-ink", award.who),
+    el("p", "numeric text-sm text-muted", award.value),
+  );
+  return card;
+}
+
+function scoreRow(player: PlayerState, rank: number, local: boolean, isTdm: boolean): HTMLElement {
+  const row = el("div", `${TABLE_COLS} items-center px-4 py-2 numeric text-base ${local ? "bg-signal/[0.08]" : ""}`);
+  const nameCell = el("span", `flex min-w-0 items-center gap-2 font-sans font-semibold ${local ? "text-signal" : "text-ink"}`);
+  if (isTdm) {
+    const dot = el("span", "h-2 w-2 shrink-0");
+    dot.style.background = teamColor(player.team);
+    nameCell.append(dot);
+  }
+  nameCell.append(el("span", "truncate", formatPlayerName(player)));
   row.append(
-    el("span", `font-mono text-xs font-black ${rank <= 3 ? "text-gold-300" : "text-slate-500"}`, String(rank)),
-    (() => {
-      const name = el("div", "min-w-0");
-      name.append(
-        el("p", `truncate font-bold ${local ? "text-ion-200" : "text-white"}`, formatPlayerName(player)),
-        el("p", "text-[0.55rem] font-semibold uppercase tracking-[0.14em] text-slate-500", CHASSIS_STATS[player.chassis as ChassisId]?.displayName ?? "Standard"),
-      );
-      return name;
-    })(),
-    el("span", "text-right font-mono font-bold text-slate-200", String(player.kills)),
-    el("span", "text-right font-mono text-slate-400", String(player.deaths)),
-    el("span", "text-right font-mono text-slate-400", String(player.assists)),
-    el("span", "text-right font-mono font-black text-white", String(player.score)),
+    el("span", "text-dim", String(rank)),
+    nameCell,
+    el("span", "text-right", String(player.kills)),
+    el("span", "text-right text-muted", String(player.deaths)),
+    el("span", "text-right text-muted", String(player.assists)),
+    el("span", "text-right font-bold", String(player.score)),
   );
   return row;
 }
 
 export function createResultsView(callbacks: ResultsCallbacks): ResultsView {
-  const root = el("section", "results-overlay absolute inset-0 z-40 hidden items-center justify-center bg-void-950/75 px-4 py-6 backdrop-blur-md ui-interactive overflow-y-auto");
-  const card = el("div", "results-card hud-panel scanlines relative my-auto w-full max-w-5xl overflow-hidden rounded-[2rem]");
-  const inner = el("div", "relative rounded-[1.9rem] border border-white/5 bg-gradient-to-b from-void-800/95 via-void-900/95 to-void-950/95 p-6 sm:p-8");
+  const root = el("section", "absolute inset-0 z-40 hidden overflow-y-auto bg-void/95 ui-interactive");
+  root.setAttribute("aria-label", "Resultados de la partida");
+  const page = el("div", "mx-auto flex min-h-full w-full max-w-[90rem] flex-col gap-7 px-5 py-8 sm:px-14 sm:py-10");
 
-  const header = el("header", "text-center");
-  const kicker = el("p", "text-[0.62rem] font-bold uppercase tracking-[0.34em] text-ion-200", "Match complete");
-  const winner = el("h2", "mt-2 text-4xl font-black uppercase tracking-[0.12em] text-white", "Final Results");
-  const subtitle = el("p", "mt-2 text-sm font-semibold uppercase tracking-[0.14em] text-slate-400", "");
-  header.append(kicker, winner, subtitle);
+  // ── Header ──
+  const header = el("header", "flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between");
+  const titleBlock = el("div", "min-w-0");
+  const kicker = el("p", "font-display text-base font-bold uppercase tracking-[0.22em] text-dim", "");
+  const headline = el("h2", "mt-1.5 font-display text-5xl font-extrabold uppercase leading-none tracking-[0.04em] text-ink sm:text-6xl");
+  const subline = el("p", "mt-2 hidden text-base text-muted", "");
+  titleBlock.append(kicker, headline, subline);
 
-  const content = el("div", "mt-6 grid gap-6 lg:grid-cols-[0.9fr_1.1fr]");
-  const podiumPanel = el("div", "rounded-2xl border border-white/5 bg-void-950/45 p-4");
-  podiumPanel.append(el("p", "mb-4 text-[0.6rem] font-bold uppercase tracking-[0.24em] text-slate-400", "Podium"));
-  const podium = el("div", "grid grid-cols-3 items-end gap-3");
-  podiumPanel.append(podium);
-  const teamBox = el("div", "mt-4 hidden grid-cols-2 gap-2");
-  const blueBox = el("div", "rounded-xl border border-sky-400/20 bg-sky-400/10 px-3 py-2 text-center");
-  blueBox.append(el("p", "text-[0.55rem] font-bold uppercase tracking-[0.16em] text-sky-200", "Blue"), el("p", "mt-1 font-mono text-xl font-black text-white", "0"));
-  const redBox = el("div", "rounded-xl border border-rose-400/20 bg-rose-400/10 px-3 py-2 text-center");
-  redBox.append(el("p", "text-[0.55rem] font-bold uppercase tracking-[0.16em] text-rose-200", "Red"), el("p", "mt-1 font-mono text-xl font-black text-white", "0"));
-  teamBox.append(blueBox, redBox);
-  podiumPanel.append(teamBox);
-
-  const tablePanel = el("div", "rounded-2xl border border-white/5 bg-void-950/45 p-4");
-  tablePanel.append(el("p", "mb-3 text-[0.6rem] font-bold uppercase tracking-[0.24em] text-slate-400", "Scoreboard"));
-  const tableHead = el("div", "grid grid-cols-[2rem_1fr_3.2rem_3.2rem_3.2rem_4rem] gap-2 px-3 pb-2 text-[0.52rem] font-bold uppercase tracking-[0.16em] text-slate-600");
-  tableHead.append(el("span", "", "#"), el("span", "", "Pilot"), el("span", "text-right", "K"), el("span", "text-right", "D"), el("span", "text-right", "A"), el("span", "text-right", "Score"));
-  const rows = el("div", "max-h-[18rem] space-y-2 overflow-y-auto pr-1");
-  tablePanel.append(tableHead, rows);
-
-  content.append(podiumPanel, tablePanel);
-
-  const footer = el("div", "mt-6 flex flex-col gap-3 border-t border-white/5 pt-5 sm:flex-row sm:items-center sm:justify-between");
-  const localSummary = el("p", "text-sm font-semibold text-slate-300", "");
-  const actions = el("div", "flex flex-col gap-2 sm:flex-row");
-  const rematchButton = el("button", "rounded-2xl bg-ion-300 px-5 py-3 text-sm font-black uppercase tracking-[0.16em] text-void-950 transition hover:bg-ion-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ion-200/60 disabled:cursor-wait disabled:opacity-60", "Rematch") as HTMLButtonElement;
-  rematchButton.type = "button";
-  const exitButton = el("button", "rounded-2xl border border-white/10 bg-white/5 px-5 py-3 text-sm font-bold uppercase tracking-[0.16em] text-slate-300 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/20", "Exit") as HTMLButtonElement;
+  const actions = el("div", "flex flex-wrap gap-2.5");
+  const exitButton = el(
+    "button",
+    "h-14 border border-edge px-6 font-display text-xl font-bold uppercase tracking-[0.12em] text-ink-soft transition-colors hover:border-edge-strong hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-signal",
+    "Salir al hangar",
+  ) as HTMLButtonElement;
   exitButton.type = "button";
-  actions.append(rematchButton, exitButton);
-  footer.append(localSummary, actions);
+  const rematchButton = el(
+    "button",
+    "chamfer h-14 bg-hazard px-8 font-display text-[1.375rem] font-extrabold uppercase tracking-[0.1em] text-void transition-colors hover:bg-hazard-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-hazard disabled:cursor-wait disabled:opacity-60",
+    "Revancha",
+  ) as HTMLButtonElement;
+  rematchButton.type = "button";
+  actions.append(exitButton, rematchButton);
+  header.append(titleBlock, actions);
 
-  const status = el("p", "mt-3 min-h-4 text-center text-[0.62rem] font-semibold tracking-wide text-slate-500", "");
-  status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
+  // ── Podium ──
+  const podium = el("div", "grid grid-cols-[1fr_1.15fr_1fr] items-end gap-3 sm:gap-4");
 
-  inner.append(header, content, footer, status);
-  card.append(inner); root.append(card);
+  // ── Awards + table ──
+  const lower = el("div", "grid gap-6 lg:grid-cols-[1fr_1.6fr]");
+  const awards = el("div", "grid grid-cols-1 content-start gap-2.5 sm:grid-cols-2");
+  const table = el("div", "min-w-0 border border-edge bg-panel");
+  const tableHead = el("div", `${TABLE_COLS} border-b border-edge px-4 py-2.5 ${LABEL} text-dim`);
+  tableHead.append(
+    el("span", "", "#"),
+    el("span", "", "Piloto"),
+    el("span", "text-right", "Bajas"),
+    el("span", "text-right", "Muertes"),
+    el("span", "text-right", "Asist."),
+    el("span", "text-right", "Puntos"),
+  );
+  const rows = el("div", "max-h-[19rem] overflow-y-auto");
+  table.append(tableHead, rows);
+  lower.append(awards, table);
+
+  const status = el("p", "min-h-5 text-sm text-dim", "");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+
+  page.append(header, podium, lower, status);
+  root.append(page);
 
   let rematchPending = false;
+  let signature = "";
 
   rematchButton.addEventListener("click", () => {
     if (rematchPending) return;
-    const requested = callbacks.onRematch();
-    if (!requested) { status.textContent = "Not connected to a match."; return; }
+    if (!callbacks.onRematch()) {
+      status.textContent = "No estás conectado a ninguna partida.";
+      return;
+    }
     rematchPending = true;
     rematchButton.disabled = true;
-    rematchButton.textContent = "Rematch requested...";
-    status.textContent = "Waiting for the arena to reset.";
+    rematchButton.textContent = "Revancha pedida…";
+    status.textContent = "Esperando a que la arena se reinicie.";
   });
   exitButton.addEventListener("click", () => callbacks.onExit());
 
@@ -131,8 +199,7 @@ export function createResultsView(callbacks: ResultsCallbacks): ResultsView {
     if (!rematchPending) return;
     rematchPending = false;
     rematchButton.disabled = false;
-    rematchButton.textContent = "Rematch";
-    status.textContent = "";
+    rematchButton.textContent = "Revancha";
   }
 
   return {
@@ -141,49 +208,63 @@ export function createResultsView(callbacks: ResultsCallbacks): ResultsView {
       const state = snapshot.state;
       const visible = snapshot.status === "connected" && state?.phase === MatchPhase.Results;
       root.classList.toggle("hidden", !visible);
-      root.classList.toggle("flex", visible);
-      if (!visible || !state) { resetRematchState(); return; }
+      if (!visible || !state) {
+        resetRematchState();
+        signature = "";
+        return;
+      }
 
       const players = rankPlayers(state);
-      const champion = players.find((p) => p.id === state.winnerId) ?? players[0];
-      const local = players.find((p) => p.id === snapshot.sessionId);
-      const isLocalWinner = !!champion && champion.id === snapshot.sessionId;
-      const isTdm = state.mode === GameMode.TDM;
+      const sig = [state.mode, state.winnerId, state.winnerTeam, state.suddenDeath, snapshot.sessionId, ...players.map((p) => `${p.id}:${p.name}:${p.team}:${p.chassis}:${p.kills}:${p.deaths}:${p.assists}:${p.score}`)].join("|");
+      if (sig === signature) return;
+      signature = sig;
 
-      kicker.textContent = isLocalWinner ? "Victory secured" : "Match complete";
+      const isTdm = state.mode === GameMode.TDM;
+      const localId = snapshot.sessionId;
+      const champion = players.find((p) => p.id === state.winnerId) ?? players[0];
+
+      kicker.textContent = ["Fin de la partida", modeName(state.mode), formatClock(state.elapsedSeconds)].join(" · ");
+      clear(headline);
       if (isTdm) {
-        const blue = players.filter((p) => p.team === 1).reduce((s, p) => s + p.score, 0);
-        const red = players.filter((p) => p.team === 2).reduce((s, p) => s + p.score, 0);
-        const winnerName = state.winnerTeam === 1 ? "Blue Team" : state.winnerTeam === 2 ? "Red Team" : blue === red ? "Draw" : blue > red ? "Blue Team" : "Red Team";
-        winner.textContent = winnerName === "Draw" ? "DRAW" : winnerName.toUpperCase();
-        subtitle.textContent = `Blue ${blue} — Red ${red} • ${MODE_RULES[GameMode.TDM].displayName}`;
-        teamBox.classList.remove("hidden"); teamBox.classList.add("grid");
-        (blueBox.lastElementChild as HTMLElement).textContent = String(blue);
-        (redBox.lastElementChild as HTMLElement).textContent = String(red);
+        const blue = players.filter((p) => p.team === TeamId.Blue).reduce((s, p) => s + p.score, 0);
+        const red = players.filter((p) => p.team === TeamId.Red).reduce((s, p) => s + p.score, 0);
+        const team = state.winnerTeam !== TeamId.None ? state.winnerTeam : blue === red ? TeamId.None : blue > red ? TeamId.Blue : TeamId.Red;
+        if (team === TeamId.None) {
+          headline.append("Empate");
+        } else {
+          const name = el("span", "", `equipo ${teamName(team).toLowerCase()}`);
+          name.style.color = teamColor(team);
+          headline.append("Gana el ", name);
+        }
+        subline.textContent = `Azul ${blue} · Naranja ${red}`;
+        subline.classList.remove("hidden");
+      } else if (champion) {
+        headline.append(champion.id === localId ? "¡Has ganado!" : "Gana ");
+        if (champion.id !== localId) headline.append(el("span", "text-hazard", formatPlayerName(champion)));
+        subline.classList.add("hidden");
       } else {
-        winner.textContent = isLocalWinner ? "VICTORY" : "FINAL RESULTS";
-        subtitle.textContent = champion ? (isLocalWinner ? "You topped the arena." : `${formatPlayerName(champion)} takes the ring.`) : "No pilots survived the arena.";
-        teamBox.classList.add("hidden"); teamBox.classList.remove("grid");
+        headline.append("Sin ganador");
+        subline.classList.add("hidden");
       }
 
       clear(podium);
-      [1, 2, 3].forEach((rank) => podium.append(podiumSlot(players[rank - 1], rank)));
+      [1, 2, 3].forEach((place) => podium.append(podiumSlot(players[place - 1], place, localId, isTdm)));
+
+      clear(awards);
+      buildAwards(players).forEach((award) => awards.append(awardCard(award)));
 
       clear(rows);
-      players.forEach((p, i) => rows.append(scoreRow(p, i + 1, p.id === snapshot.sessionId)));
+      players.forEach((p, i) => rows.append(scoreRow(p, i + 1, p.id === localId, isTdm)));
 
-      if (local) {
-        const place = players.findIndex((p) => p.id === local.id) + 1;
-        localSummary.textContent = `Your result: #${place} • ${local.kills}K / ${local.deaths}D / ${local.assists}A • ${local.score} pts`;
-      } else {
-        localSummary.textContent = "You were not in this match.";
-      }
-
-      // reset rematch state when a fresh results screen appears after a rematch cycle
       if (!rematchPending) {
-        status.textContent = state.suddenDeath ? "Match ended after sudden death." : "Rematch returns everyone to the lobby.";
+        const local = players.find((p) => p.id === localId);
+        const place = local ? players.indexOf(local) + 1 : 0;
+        const parts: string[] = [];
+        if (local) parts.push(`Terminaste ${place}.º de ${players.length}.`);
+        if (state.suddenDeath) parts.push("Decidida en muerte súbita.");
+        parts.push("La revancha devuelve a todos a la sala de espera.");
+        status.textContent = parts.join(" ");
       }
     },
   };
 }
-

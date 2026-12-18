@@ -232,7 +232,8 @@ export class GameScene {
     btn.style.position = "fixed";
     btn.style.bottom = "24px";
     btn.style.right = "24px";
-    btn.style.zIndex = "40";
+    // Below #ui-root (z 10): menus and results cover it; the in-match HUD lets clicks through.
+    btn.style.zIndex = "5";
     btn.style.height = "36px";
     btn.style.padding = "0 12px";
     btn.style.border = "1px solid #2a3644";

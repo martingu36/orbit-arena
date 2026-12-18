@@ -83,57 +83,6 @@ body::before {
   pointer-events: auto;
 }
 
-.entry-backdrop {
-  background: rgba(10, 14, 20, 0.62);
-}
-
-.entry-panel {
-  animation: panel-in 0.22s var(--ease-snap, cubic-bezier(0.2, 0.8, 0.2, 1)) both;
-}
-
-@keyframes panel-in {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.orbit-mark {
-  position: relative;
-  isolation: isolate;
-}
-
-.orbit-mark::before,
-.orbit-mark::after {
-  content: "";
-  position: absolute;
-  border-radius: 9999px;
-  pointer-events: none;
-}
-
-.orbit-mark::before {
-  inset: -18px;
-  z-index: -1;
-  border: 1px solid rgba(63, 224, 240, 0.3);
-}
-
-.orbit-mark::after {
-  inset: -34px;
-  z-index: -2;
-  border: 1px dashed rgba(255, 176, 32, 0.25);
-  animation: orbit-spin 28s linear infinite;
-}
-
-@keyframes orbit-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Flat broadcast panel: no glass, no glow. */
 .hud-panel {
   background: rgba(10, 14, 20, 0.88);
@@ -156,108 +105,6 @@ body::before {
   }
 }
 
-/* Segmented armour bar: 3px gaps every 10% over the line colour. */
-.health-track {
-  overflow: hidden;
-  background: var(--color-line, #1f2833);
-  -webkit-mask: repeating-linear-gradient(90deg, #000 0 calc(10% - 3px), transparent calc(10% - 3px) 10%);
-  mask: repeating-linear-gradient(90deg, #000 0 calc(10% - 3px), transparent calc(10% - 3px) 10%);
-}
-
-.health-fill {
-  transform-origin: left center;
-  transition:
-    width 0.18s ease-out,
-    background 0.25s ease;
-  background: var(--color-signal, #3fe0f0);
-}
-
-.health-fill.is-low {
-  background: var(--color-damage, #ff4d5e);
-  animation: health-warning 0.8s ease-in-out infinite;
-}
-
-@keyframes health-warning {
-  50% {
-    opacity: 0.65;
-  }
-}
-
-.shield-fill {
-  transform-origin: left center;
-  transition: width 0.18s ease-out;
-  background: var(--color-signal-soft, #9bf3fa);
-}
-
-.leaderboard-row {
-  border: 1px solid transparent;
-  transition:
-    background 0.2s ease,
-    border-color 0.2s ease;
-}
-
-.leaderboard-row.is-local {
-  background: rgba(63, 224, 240, 0.1);
-  border-color: rgba(63, 224, 240, 0.3);
-}
-
-.leaderboard-row.is-out {
-  opacity: 0.55;
-}
-
-.results-overlay {
-  animation: fade-in 0.2s ease-out both;
-}
-
-.results-card {
-  animation: panel-in 0.22s 0.05s var(--ease-snap, cubic-bezier(0.2, 0.8, 0.2, 1)) both;
-}
-
-@keyframes fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.waiting-chip {
-  animation: waiting-pulse 1.8s ease-in-out infinite;
-}
-
-@keyframes waiting-pulse {
-  0%,
-  100% {
-    opacity: 0.7;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-
-.podium-bar {
-  transition: height 0.4s ease;
-}
-
-.scanlines::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  border-radius: inherit;
-  opacity: 0.22;
-  background: repeating-linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.08) 0,
-    rgba(255, 255, 255, 0.08) 1px,
-    transparent 1px,
-    transparent 4px
-  );
-  mix-blend-mode: overlay;
-}
-
-/* --- Full HUD additions (UI agent) --- */
 .kill-feed-item {
   animation: kill-feed-in 0.18s ease-out both;
 }
@@ -273,35 +120,7 @@ body::before {
   }
 }
 
-.enemy-sensor-arrow {
-  width: 0;
-  height: 0;
-  transform-origin: center center;
-  transition: opacity 0.12s linear;
-}
-
-.entry-backdrop {
-  align-items: flex-start;
-}
-
-@media (min-width: 900px) {
-  .entry-backdrop {
-    align-items: center;
-  }
-}
-
-/* Respect the OS "reduce motion" setting: finished states, no loops. */
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-}
-
-/* --- HUD screen feedback (Liga orbital) --- */
+/* HUD screen feedback: low-armour vignette and hit flash. */
 .hud-vignette {
   background: radial-gradient(ellipse at center, transparent 55%, rgba(255, 77, 94, 0.28) 100%);
   transition: opacity 0.25s ease;
@@ -321,5 +140,16 @@ body::before {
   }
   to {
     opacity: 0;
+  }
+}
+
+/* Respect the OS "reduce motion" setting: finished states, no loops. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

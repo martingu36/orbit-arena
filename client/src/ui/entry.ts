@@ -118,7 +118,7 @@ function controlsPanel(onClose: () => void): HTMLElement {
 }
 
 export function createEntryView(onJoin: (options: JoinOptions) => void): EntryView {
-  const root = el("section", "entry-backdrop absolute inset-0 z-30 overflow-y-auto bg-void ui-interactive");
+  const root = el("section", "absolute inset-0 z-30 overflow-y-auto bg-void ui-interactive");
   root.setAttribute("aria-label", "Hangar");
   const backdrop = arenaBackdrop();
 

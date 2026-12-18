@@ -11,10 +11,19 @@
 set -euo pipefail
 
 # A fresh Ubuntu VPS runs unattended-upgrades for a while after boot; wait
-# for it (and any other apt/dpkg run) instead of failing on the dpkg lock.
+# while anything holds the apt/dpkg locks instead of failing. (Matching
+# process names is wrong: unattended-upgrade-shutdown idles forever.)
+apt_locked() {
+  if command -v fuser >/dev/null 2>&1; then
+    fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1
+  else
+    pgrep -x apt-get >/dev/null || pgrep -x dpkg >/dev/null
+  fi
+}
+
 wait_for_apt() {
   local waited=0
-  while pgrep -x apt-get >/dev/null || pgrep -x dpkg >/dev/null || pgrep -f unattended-upgr >/dev/null; do
+  while apt_locked; do
     if (( waited % 30 == 0 )); then echo "    waiting for another apt/dpkg process to finish (${waited}s)..."; fi
     sleep 5
     waited=$((waited + 5))
